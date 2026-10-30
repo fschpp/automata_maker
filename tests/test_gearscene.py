@@ -246,3 +246,61 @@ def test_without_play_the_frames_do_not_advance_the_angle(win):
     for _ in range(4):
         win.tick(win, clock())
     assert win.theta == 0.0
+
+
+# --- encuadre de la vista ----------------------------------------------------------------------
+
+
+def _inside(win, size, margin=0.0):
+    """Todos los engranajes (con la punta de los dientes) caen dentro del lienzo de ``size``."""
+    vp = win.canvas.viewport
+    w, h = size
+    for g in win._outcome.train.gears():
+        reach = g.radius + g.module
+        for x, y in ((g.x - reach, g.y - reach), (g.x + reach, g.y + reach)):
+            sx, sy = vp.world_to_screen(x, y)
+            if not (margin <= sx <= w - margin and margin <= sy <= h - margin):
+                return False
+    return True
+
+
+def test_the_first_draw_frames_the_whole_network(win):
+    assert win.canvas.on_first_draw is not None
+    assert not _inside(win, (480, 550))  # antes del encuadre, la entrada queda cortada
+    assert win.canvas.on_first_draw(480, 550) is True
+    assert _inside(win, (480, 550), margin=39.0)  # el margen de 40 px de fit_bounds
+
+
+def test_the_first_draw_adapts_to_any_canvas_size(win):
+    for size in ((300, 300), (900, 400), (480, 550), (1200, 800)):
+        assert win.canvas.on_first_draw(*size) is True
+        assert _inside(win, size, margin=39.0), size
+
+
+def test_the_first_draw_does_nothing_without_axes_or_size(win):
+    win._replace(win.model.__class__())  # vacío
+    assert win.canvas.on_first_draw(480, 550) is False  # el canvas usa origin_frac
+    win._replace(win.model.__class__.example())
+    assert win.canvas.on_first_draw(0, 550) is False
+
+
+def test_the_frame_button_brings_the_network_back_after_panning(win):
+    win.canvas.on_first_draw(480, 550)
+    win.canvas.viewport.pan_by(900.0, -700.0)
+    assert not _inside(win, (480, 550))
+    win.frame_button.emit("clicked")
+    assert _inside(win, (480, 550), margin=39.0)
+
+
+def test_the_frame_button_with_nothing_to_frame_changes_nothing(win):
+    win._replace(win.model.__class__())
+    before = (win.canvas.viewport.scale, win.canvas.viewport.ox, win.canvas.viewport.oy)
+    win.frame_button.emit("clicked")
+    assert (win.canvas.viewport.scale, win.canvas.viewport.ox, win.canvas.viewport.oy) == before
+    assert win.fit_view() is False
+
+
+def test_loading_the_example_frames_the_new_network(win):
+    win.canvas.viewport.pan_by(900.0, -700.0)
+    win.example_button.emit("clicked")
+    assert _inside(win, (480, 550), margin=39.0)

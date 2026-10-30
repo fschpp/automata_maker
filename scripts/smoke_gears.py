@@ -39,10 +39,34 @@ def drag_axis(win, i: int, dx_px: float, dy_px: float) -> None:
     ed.drag_end()
 
 
+def network_inside(win: GearWindow, margin: float = 0.0) -> bool:
+    """Todos los engranajes (con la punta de los dientes) caen dentro del lienzo de verdad."""
+    vp = win.canvas.viewport
+    w, h = win.canvas.get_width(), win.canvas.get_height()
+    for g in win._outcome.train.gears():
+        reach = g.radius + g.module
+        for x, y in ((g.x - reach, g.y - reach), (g.x + reach, g.y + reach)):
+            sx, sy = vp.world_to_screen(x, y)
+            if not (margin <= sx <= w - margin and margin <= sy <= h - margin):
+                return False
+    return True
+
+
+def grab_screen(path: str) -> None:
+    """Captura de la pantalla del servidor X (lo que realmente se ve) si hay ImageMagick."""
+    import os
+    import shutil
+    import subprocess
+
+    if shutil.which("import") and os.environ.get("DISPLAY"):
+        subprocess.run(["import", "-window", "root", path], check=False)
+        print("pantalla capturada en", path)
+
+
 def render(win, path: str) -> None:
     import cairo
 
-    w, h = 900, 560
+    w, h = win.canvas.get_width() or 900, win.canvas.get_height() or 560
     surface = cairo.ImageSurface(cairo.FORMAT_RGB24, w, h + 170)
     cr = cairo.Context(surface)
     cr.set_source_rgb(1, 1, 1)
@@ -64,6 +88,20 @@ def script(win: GearWindow):
     check(not win.connect_button.get_sensitive(), "«Conectar» deshabilitado sin selección")
     check(not win.clear_button.get_sensitive(), "«Quitar los pares» deshabilitado sin pares")
     render(win, "/tmp/shot_gears_0.png")
+    grab_screen("/tmp/shot_gears_pantalla_0.png")
+
+    # el encuadre: la red entera entra en el lienzo real, con el margen de fit_bounds
+    check(win.canvas.get_width() > 0 and win.canvas.get_height() > 0, "el lienzo tiene tamaño")
+    check(network_inside(win, 39.0), "al abrir, la red entera entra en el lienzo (con margen)")
+    win.canvas.viewport.pan_by(700.0, -500.0)
+    check(not network_inside(win), "tras arrastrar la vista lejos, la red queda fuera")
+    win.frame_button.emit("clicked")
+    check(network_inside(win, 39.0), "«Encuadrar» la trae de vuelta")
+    win.canvas.viewport.zoom_at(200.0, 200.0, 4.0)
+    check(not network_inside(win), "tras acercar mucho, ya no cabe")
+    win.example_button.emit("clicked")
+    check(network_inside(win, 39.0), "«Ejemplo» vuelve a encuadrar toda la red")
+    grab_screen("/tmp/shot_gears_pantalla_1.png")
 
     # elegir un par con dos clics y conectarlo
     click_axis(win, 0)

@@ -163,3 +163,56 @@ def test_bounds_cover_the_gears_and_the_protruding_axle(train):
     x0, z0, x1, z1 = side_view_bounds(train, 1.0, 2.0)
     assert x0 < 0.0 and x1 > 18.0 and z0 == 0.0
     assert z1 == max(a.z1 for a in axles(train, 1.0, 2.0))
+
+
+# --- rectángulo que ocupa la escena ------------------------------------------------------------
+
+
+def test_scene_bounds_is_none_without_axes() -> None:
+    from mechchar.core.gearedit import GearNetModel
+    from mechchar.ui.gear_draw import scene_bounds
+
+    assert scene_bounds(GearNetModel(), None) is None
+
+
+def test_scene_bounds_without_a_plan_is_the_box_of_the_axes() -> None:
+    from mechchar.core.gearedit import GearNetModel
+    from mechchar.ui.gear_draw import scene_bounds
+
+    model = GearNetModel.example()
+    xs = [a.x for a in model.axes]
+    ys = [a.y for a in model.axes]
+    assert scene_bounds(model, None) == (min(xs), min(ys), max(xs), max(ys))
+
+
+def test_scene_bounds_with_a_train_covers_every_gear_down_to_the_tooth_tips() -> None:
+    from mechchar.core.gearedit import GearNetModel
+    from mechchar.ui.gear_draw import scene_bounds
+
+    model = GearNetModel.example()
+    outcome = model.plan()
+    train = outcome.train
+    assert train is not None and train.gears()
+    x0, y0, x1, y1 = scene_bounds(model, outcome)  # type: ignore[misc]
+    for g in train.gears():
+        reach = g.radius + g.module  # la punta del diente
+        assert x0 <= g.x - reach and g.x + reach <= x1
+        assert y0 <= g.y - reach and g.y + reach <= y1
+    # y es justo: algún engranaje toca cada uno de los cuatro bordes
+    assert x0 == min(g.x - g.radius - g.module for g in train.gears()) or x0 == min(
+        a.x for a in model.axes
+    )
+    axes_box = (min(a.x for a in model.axes), min(a.y for a in model.axes))
+    assert x0 < axes_box[0] and y0 < axes_box[1]  # más grande que la caja de los ejes
+
+
+def test_scene_bounds_with_a_failed_plan_falls_back_to_the_axes() -> None:
+    from mechchar.core.gearedit import GearNetModel
+    from mechchar.ui.gear_draw import scene_bounds
+
+    model = GearNetModel.example()
+    bad = model.plan(module=50.0)  # módulo enorme: el plan no se puede armar
+    assert bad.train is None or not bad.train.gears()
+    xs = [a.x for a in model.axes]
+    ys = [a.y for a in model.axes]
+    assert scene_bounds(model, bad) == (min(xs), min(ys), max(xs), max(ys))

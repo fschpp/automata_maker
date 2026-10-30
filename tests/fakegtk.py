@@ -261,6 +261,14 @@ class FakeCanvas(DrawingArea):
         self.origin_frac = (0.5, 0.5)
         self.overlay = None
         self.drag_target = None
+        self.on_first_draw = None
+        self.size = (480, 550)  # lo que daría la asignación real
+
+    def get_width(self):
+        return self.size[0]
+
+    def get_height(self):
+        return self.size[1]
 
 
 def _glib():

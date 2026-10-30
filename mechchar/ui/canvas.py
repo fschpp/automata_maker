@@ -34,6 +34,10 @@ class Canvas(Gtk.DrawingArea):
         self.origin_frac = (0.5, 0.5)
         # Callback opcional ``overlay(cr, viewport)`` que dibuja la escena sobre la grilla.
         self.overlay: Callable[[Any, Viewport], None] | None = None
+        # Callback opcional ``on_first_draw(ancho, alto) -> bool`` que encuadra la escena la primera
+        # vez que se dibuja, cuando ya se conoce el tamaño. Si devuelve ``False`` (o no está) se usa
+        # ``origin_frac``.
+        self.on_first_draw: Callable[[int, int], bool] | None = None
         self._pointer = (0.0, 0.0)
         self._drag_start = (0.0, 0.0)
         self._press = (0.0, 0.0)
@@ -92,7 +96,9 @@ class Canvas(Gtk.DrawingArea):
     def _draw(self, _area: Gtk.DrawingArea, cr, width: int, height: int) -> None:
         vp = self.viewport
         if not self._centered:
-            vp.ox, vp.oy = width * self.origin_frac[0], height * self.origin_frac[1]
+            fitted = self.on_first_draw(width, height) if self.on_first_draw is not None else False
+            if not fitted:
+                vp.ox, vp.oy = width * self.origin_frac[0], height * self.origin_frac[1]
             self._centered = True
 
         cr.set_source_rgb(0.97, 0.97, 0.97)

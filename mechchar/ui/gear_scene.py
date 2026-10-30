@@ -18,7 +18,7 @@ from gi.repository import GLib, Gtk  # noqa: E402
 from mechchar.core.gearedit import GearNetModel, PlanOutcome  # noqa: E402
 from mechchar.core.gearnet import axles  # noqa: E402
 from mechchar.ui.canvas import Canvas  # noqa: E402
-from mechchar.ui.gear_draw import draw_editor, draw_side_view  # noqa: E402
+from mechchar.ui.gear_draw import draw_editor, draw_side_view, scene_bounds  # noqa: E402
 from mechchar.ui.gear_editor import GearEditor  # noqa: E402
 
 SECONDS_PER_TURN = 8.0
@@ -96,12 +96,16 @@ class GearWindow(Gtk.ApplicationWindow):
         self.add_toggle = Gtk.ToggleButton(label="Agregar ejes")
         self.add_toggle.set_tooltip_text("Un clic en un lugar vacío del lienzo crea un eje")
         self.add_toggle.connect("toggled", self._on_add_toggled)
-        example = Gtk.Button(label="Ejemplo")
-        example.connect("clicked", lambda _b: self._replace(GearNetModel.example()))
+        self.example_button = example = Gtk.Button(label="Ejemplo")
+        example.connect("clicked", self._on_example)
+        self.frame_button = frame = Gtk.Button(label="Encuadrar")
+        frame.set_tooltip_text("Ajusta el zoom y la posición para ver toda la red")
+        frame.connect("clicked", lambda _b: self.fit_view())
+        self.canvas.on_first_draw = self._fit_first_draw
         empty = Gtk.Button(label="Vaciar")
         empty.connect("clicked", lambda _b: self._replace(GearNetModel()))
         tools = Gtk.Box(spacing=6)
-        for w in (self.add_toggle, example, empty):
+        for w in (self.add_toggle, example, empty, frame):
             tools.append(w)
 
         self.axes_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
@@ -212,6 +216,27 @@ class GearWindow(Gtk.ApplicationWindow):
             self.axles_label.set_text("Sin engranajes todavía.")
         self.canvas.queue_draw()
         self.side.queue_draw()
+
+    def _on_example(self, _b: Gtk.Button) -> None:
+        self._replace(GearNetModel.example())
+        self.fit_view()
+
+    def _fit(self, width: float, height: float) -> bool:
+        bounds = scene_bounds(self.model, self._outcome)
+        if bounds is None or width <= 0 or height <= 0:
+            return False
+        self.canvas.viewport.fit_bounds(*bounds, width, height)
+        return True
+
+    def _fit_first_draw(self, width: int, height: int) -> bool:
+        return self._fit(width, height)
+
+    def fit_view(self) -> bool:
+        """Encuadra toda la red (engranajes con sus dientes y ejes) en el lienzo."""
+        if not self._fit(self.canvas.get_width(), self.canvas.get_height()):
+            return False
+        self.canvas.queue_draw()
+        return True
 
     def _pair_text(self, i: int, j: int, auto: bool) -> str:
         a, b = self.model.axes[i].name, self.model.axes[j].name

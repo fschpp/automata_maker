@@ -94,6 +94,23 @@ def draw_editor(
         cr.show_text(label)
 
 
+def scene_bounds(
+    model: GearNetModel, outcome: PlanOutcome | None
+) -> tuple[float, float, float, float] | None:
+    """(x0, y0, x1, y1) en mundo de lo que hay que ver en el lienzo: los ejes y, si hay red, cada
+    engranaje con sus dientes (el radio primitivo más el módulo). ``None`` sin ejes."""
+    xs = [a.x for a in model.axes]
+    ys = [a.y for a in model.axes]
+    if not xs:
+        return None
+    train = None if outcome is None else outcome.train
+    for g in () if train is None else train.gears():
+        reach = g.radius + g.module  # la punta del diente sobresale una altura de módulo
+        xs += [g.x - reach, g.x + reach]
+        ys += [g.y - reach, g.y + reach]
+    return min(xs), min(ys), max(xs), max(ys)
+
+
 def side_view_bounds(
     train: GearTrain, thickness: float, protrusion: float
 ) -> tuple[float, float, float, float]:
