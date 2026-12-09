@@ -41,7 +41,7 @@ from shapely.ops import unary_union
 
 from mechchar.core.assembly import FixedState, PointOnLine, world_point
 from mechchar.core.assembly import Pin as PinConstraint
-from mechchar.core.gearlink import RigAxes, rig_axes
+from mechchar.core.gearlink import RigAxes, plan_rig_train, rig_axes
 from mechchar.core.gearnet import GearTrain, representatives
 from mechchar.core.gearshape import PROFILES, gear_rotations, outline
 from mechchar.core.layers import Body, Pin
@@ -256,6 +256,27 @@ def free_input_point(
     ys = [a.y for a in rig_axes(rig).axes]
     x = float(pts[:, 0].max() + margin if side == "right" else pts[:, 0].min() - margin)
     return x, float(np.mean(ys))
+
+
+def plan_input_train(
+    rig: MultiRig,
+    side: str | None = "right",
+    margin: float = 1.5,
+    state: np.ndarray | None = None,
+    **kwargs: object,
+) -> tuple[GearTrain, RigAxes]:
+    """Red de engranajes del ``rig`` con el eje de entrada fuera de la figura.
+
+    ``side`` (``"right"`` o ``"left"``): pone un eje propio en ``free_input_point(rig, side=side,
+    margin=margin)`` y la red lo une a los ejes de los mecanismos
+    (``plan_rig_train(input_at=...)``). Con ``side=None`` no se agrega ninguno y la entrada es el
+    eje del primer mecanismo. ``kwargs`` pasa a ``plan_rig_train`` (``module``,
+    ``intermediates``, ``layer_pitch``). Lanza ``ValueError`` como ``plan_rig_train`` y
+    ``free_input_point``."""
+    if side is None:
+        return plan_rig_train(rig, state=state, **kwargs)
+    at = free_input_point(rig, side=side, margin=margin)
+    return plan_rig_train(rig, state=state, input_at=at, **kwargs)
 
 
 def z_order(rig: MultiRig, tol: float = 1e-6) -> tuple[tuple[str, str], ...]:

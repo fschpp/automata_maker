@@ -484,3 +484,30 @@ def test_input_at_and_free_input_point_validate(biped_rig):
         free_input_point(biped_rig, side="up")
     with pytest.raises(ValueError, match="margin"):
         free_input_point(biped_rig, margin=-1.0)
+
+
+@pytest.mark.parametrize("side", ["right", "left"])
+def test_plan_input_train_puts_the_input_axis_outside_on_the_chosen_side(biped_rig, side):
+    from mechchar.core.layerbuild import free_input_point, plan_input_train
+
+    train, axes = plan_input_train(biped_rig, side)
+    at = free_input_point(biped_rig, side=side)
+    assert len(axes.axes) == 3 and axes.root == 2
+    assert (axes.axes[-1].x, axes.axes[-1].y) == at
+    assert train.problems == ()
+
+
+def test_plan_input_train_without_side_keeps_the_leg_axis_as_the_input(biped_rig):
+    from mechchar.core.layerbuild import plan_input_train
+
+    train, axes = plan_input_train(biped_rig, None)
+    assert len(axes.axes) == 2 and axes.root == 0 and train.problems == ()
+
+
+def test_plan_input_train_validates_side_and_margin(biped_rig):
+    from mechchar.core.layerbuild import plan_input_train
+
+    with pytest.raises(ValueError):
+        plan_input_train(biped_rig, "up")
+    with pytest.raises(ValueError):
+        plan_input_train(biped_rig, "right", margin=-1.0)

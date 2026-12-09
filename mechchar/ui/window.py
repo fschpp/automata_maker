@@ -29,8 +29,10 @@ from mechchar.core.character import (  # noqa: E402
     merge_override,
     prefix_pose,
 )
-from mechchar.core.gearnet import Axis, describe_train, input_axis, plan_train  # noqa: E402
+from mechchar.core.gearedit import GearNetModel  # noqa: E402
+from mechchar.core.gearnet import describe_train  # noqa: E402
 from mechchar.core.kinematics import ReachReport, reach_report  # noqa: E402
+from mechchar.core.layerbuild import plan_input_train  # noqa: E402
 from mechchar.core.playback import Playback  # noqa: E402
 from mechchar.core.project import (  # noqa: E402
     FitRecord,
@@ -75,6 +77,12 @@ from mechchar.ui.scene import (  # noqa: E402
 from mechchar.ui.spline_editor import SplineEditor, default_points  # noqa: E402
 
 PERIOD_S = 4.0  # segundos por ciclo
+# (texto del selector, lado de `free_input_point`; None = el eje del primer mecanismo)
+INPUT_SIDES: tuple[tuple[str, str | None], ...] = (
+    ("Entrada a la derecha", "right"),
+    ("Entrada a la izquierda", "left"),
+    ("Entrada en la pierna", None),
+)
 FAMILY_LABELS = {"four_bar": "cuadrilátero", "geared_five_bar": "5-bar con engranajes"}
 
 
@@ -146,6 +154,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self._suggest_i = 0
         self._updating_mode = False
         self.active_leg: int | None = None  # mecanismo cuyo slider de desfase se movió último
+        # Dónde va el eje de entrada de la red de engranajes: afuera de la figura (input_at).
+        self.input_side: str | None = INPUT_SIDES[0][1]
 
         self.canvas = Canvas()
         self.canvas.overlay = self._draw_scene
@@ -246,6 +256,12 @@ class MainWindow(Gtk.ApplicationWindow):
         self.gears_button.set_tooltip_text("Abre el editor de la red de engranajes")
         self.gears_button.connect("clicked", self._on_open_gears)
         controls.append(self.gears_button)
+        self.input_dropdown = Gtk.DropDown.new_from_strings([t for t, _ in INPUT_SIDES])
+        self.input_dropdown.set_tooltip_text(
+            "Dónde va el eje de entrada (manivela o motor) de la red de engranajes"
+        )
+        self.input_dropdown.connect("notify::selected", self._on_input_side_changed)
+        controls.append(self.input_dropdown)
         for margin in ("start", "end", "top", "bottom"):
             getattr(controls, f"set_margin_{margin}")(6)
         self.status.set_margin_start(8)
@@ -630,8 +646,24 @@ class MainWindow(Gtk.ApplicationWindow):
 
         win = getattr(self, "_gear_window", None)
         if win is None or not win.get_visible():
-            win = self._gear_window = GearWindow(self.get_application())
+            win = self._gear_window = GearWindow(self.get_application(), self._gear_model())
         win.present()
+
+    def _gear_model(self) -> GearNetModel | None:
+        """Ejes del rig mostrado (con el de entrada afuera, si corresponde); None = ejemplo."""
+        if not isinstance(self.mech, MultiRig):
+            return None
+        try:
+            _train, axes = plan_input_train(self.mech, self.input_side, state=self.mech.state0)
+        except ValueError:
+            return None
+        return GearNetModel.from_axes(axes.axes, axes.root)
+
+    def _on_input_side_changed(self, dropdown: Gtk.DropDown, _param: Any) -> None:
+        sel = int(dropdown.get_selected())
+        self.input_side = INPUT_SIDES[sel][1] if 0 <= sel < len(INPUT_SIDES) else None
+        if isinstance(self.mech, MultiRig):
+            self._refresh_properties()
 
     def _on_scene_changed(self, dropdown: Gtk.DropDown, _param: Any) -> None:
         if self.runner.busy or self._restoring:
@@ -1142,16 +1174,18 @@ class MainWindow(Gtk.ApplicationWindow):
             lines.append(f'<span foreground="{color}">{esc(text)}</span>')
         self.props.set_markup("\n".join(lines))
 
-    @staticmethod
-    def _train_summary(rig: MultiRig) -> tuple[str, bool]:
-        """Estado del tren de engranajes que une los ejes de entrada de los mecanismos del rig."""
-        axes = []
-        for sub in rig.subs:
-            xy = input_axis(rig.asm, rig.state0, sub.drive)
-            if xy is None:
-                return f"No se pudo ubicar el eje de entrada de «{sub.name}».", False
-            axes.append(Axis(sub.name, xy[0], xy[1]))
-        return describe_train(plan_train(axes))
+    def _train_summary(self, rig: MultiRig) -> tuple[str, bool]:
+        """Estado del tren de engranajes que une los ejes de entrada de los mecanismos del rig,
+        con el eje de entrada propio afuera de la figura según ``self.input_side``."""
+        try:
+            train, axes = plan_input_train(rig, self.input_side, state=rig.state0)
+        except ValueError as exc:
+            return f"No se pudo armar la red de engranajes: {exc}", False
+        text, ok = describe_train(train)
+        if self.input_side is not None:
+            entry = axes.axes[axes.root]
+            text += f"\nEje de entrada en ({entry.x:.1f}, {entry.y:.1f})."
+        return text, ok
 
     def _on_box_changed(self) -> None:
         self.box = self.box_editor.box

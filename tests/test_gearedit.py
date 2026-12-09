@@ -235,3 +235,14 @@ def test_axes_that_coincide_share_one_axis_in_the_plan():
     out = m.plan()
     assert out.ok and out.train.shared == ((1, 2),)
     assert m.representatives() == [0, 1, 1]
+
+
+def test_from_axes_keeps_the_axes_and_the_input_and_plans():
+    from mechchar.core.gearnet import Axis
+
+    axes = [Axis("pierna izq.", 0.0, 0.0), Axis("pierna der.", 9.0, 0.0), Axis("entrada", 4.0, 8.0)]
+    m = GearNetModel.from_axes(axes, root=2)
+    assert [a.name for a in m.axes] == ["pierna izq.", "pierna der.", "entrada"] and m.root == 2
+    assert m.plan().ok
+    with pytest.raises(ValueError):
+        GearNetModel.from_axes(axes, root=3)

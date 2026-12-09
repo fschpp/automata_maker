@@ -17,6 +17,7 @@ muestra) para que se pueda seguir editando.
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 
 from mechchar.core.gearnet import (
@@ -230,6 +231,15 @@ class GearNetModel:
 
     def representatives(self) -> list[int]:
         return representatives(self.axes)
+
+    @classmethod
+    def from_axes(cls, axes: Sequence[Axis], root: int = 0) -> GearNetModel:
+        """Modelo con los ejes dados (p. ej. ``RigAxes.axes`` de ``plan_rig_train``) y ``root``
+        como entrada; los pares se completan solos."""
+        m = cls(axes=list(axes), root=root)
+        if axes and not 0 <= root < len(axes):
+            raise ValueError(f"el eje de entrada {root} no existe (hay {len(axes)} ejes)")
+        return m
 
     @classmethod
     def example(cls) -> GearNetModel:
