@@ -18,8 +18,10 @@ engranajes que engranan.
   los vecinos de cada cadena como ``meshes``, y un eje común por cada eje con engranajes que
   une los engranajes de ese eje y las manivelas de los mecanismos que lo comparten.
 
-No se asigna ninguna capa acá (eso es ``layers.assign_layers``) ni se usa ``Part.z`` del
-personaje como restricción.
+No se asigna ninguna capa acá (eso es ``layers.assign_layers``). ``Part.z`` del personaje no
+va como capa fija (dos piezas unidas por un pivote comparten ``z`` y tienen que ir en capas
+distintas) sino como **orden** entre planos: ``z_order`` da los pares ``(abajo, arriba)`` que
+``assign_layers(order=...)`` respeta.
 """
 
 from __future__ import annotations
@@ -204,6 +206,29 @@ def build_layer_problem(
             gear_thickness, axle_radius,
         )  # fmt: skip
     return LayerProblem(tuple(bodies), tuple(pins), tuple(meshes), n_steps)
+
+
+def z_order(rig: MultiRig, tol: float = 1e-6) -> tuple[tuple[str, str], ...]:
+    """Pares ``(abajo, arriba)`` de piezas del personaje en planos ``z`` consecutivos.
+
+    Las piezas con el mismo ``z`` (a menos de ``tol``) forman un plano; cada pieza de un plano va
+    por debajo o en la misma capa que cada una del plano siguiente (``capa[abajo] <= capa[arriba]``,
+    transitivo entre planos). Dentro de un mismo plano no se pide nada. Con un solo plano no hay
+    pares."""
+    if not (math.isfinite(tol) and tol >= 0.0):
+        raise ValueError("tol debe ser no negativo")
+    levels: list[tuple[float, list[str]]] = []
+    for part in sorted(rig.character.parts, key=lambda q: q.z):
+        if levels and part.z - levels[-1][0] <= tol:
+            levels[-1][1].append(part.name)
+        else:
+            levels.append((part.z, [part.name]))
+    return tuple(
+        (a, b)
+        for (_, below), (_, above) in zip(levels, levels[1:], strict=False)
+        for a in below
+        for b in above
+    )
 
 
 def _add_gear_train(

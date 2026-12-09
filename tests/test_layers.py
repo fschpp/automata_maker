@@ -335,3 +335,52 @@ def test_other_collisions_of_a_meshing_body_still_count():
     bs = [still("a", 0, 0), still("b", 0.4, 0), still("c", 0.2, 0.3)]
     pairs = collisions(bs, ignore={frozenset((0, 1))})
     assert pair_names(bs, pairs) == {("a", "c"), ("b", "c")}
+
+
+# --- orden entre capas (bundle 3) --------------------------------------------------------------
+
+
+def test_an_order_pair_puts_one_body_below_or_with_the_other():
+    bs = [still("a", 0, 0), still("b", 0.5, 0)]  # chocan: capas distintas
+    up = assign_layers(bs, order=[("a", "b")])
+    assert up.ok and up.layers["a"] < up.layers["b"]
+    down = assign_layers(bs, order=[("b", "a")])
+    assert down.ok and down.layers["b"] < down.layers["a"]
+
+
+def test_ordered_bodies_that_do_not_collide_may_share_a_layer():
+    bs = [still("a", 0, 0), still("b", 5, 0)]
+    plan = assign_layers(bs, order=[("a", "b")])
+    assert plan.ok and plan.n_layers == 1 and plan.layers == {"a": 0, "b": 0}
+
+
+def test_order_is_transitive_through_a_chain():
+    bs = [still(n, 5 * i, 0) for i, n in enumerate("abc")]
+    plan = assign_layers(bs, order=[("a", "b"), ("b", "c")])
+    assert plan.layers["a"] <= plan.layers["b"] <= plan.layers["c"]
+
+
+def test_contradictory_order_on_colliding_bodies_has_no_solution():
+    bs = [still("a", 0, 0), still("b", 0.5, 0)]
+    plan = assign_layers(bs, order=[("a", "b"), ("b", "a")])
+    assert not plan.ok and plan.layers == {}
+
+
+def test_order_conflicting_with_a_preassigned_layer_has_no_solution():
+    bs = [still("a", 0, 0, layer=1), still("b", 5, 0, layer=0)]
+    assert not assign_layers(bs, order=[("a", "b")]).ok
+    assert assign_layers(bs, order=[("b", "a")]).ok
+
+
+def test_order_input_validation():
+    bs = [still("a", 0, 0), still("b", 5, 0)]
+    with pytest.raises(ValueError, match="no existe"):
+        assign_layers(bs, order=[("a", "zzz")])
+    with pytest.raises(ValueError, match="sí misma"):
+        assign_layers(bs, order=[("a", "a")])
+
+
+def test_order_does_not_break_the_minimum_when_it_is_compatible():
+    bs = [still("a", 0, 0), still("b", 0.5, 0), still("c", 5, 0)]
+    assert assign_layers(bs).n_layers == 2
+    assert assign_layers(bs, order=[("a", "b")]).n_layers == 2

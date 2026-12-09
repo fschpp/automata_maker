@@ -15,6 +15,8 @@ contorno proyectado en cada paso del ciclo y devuelve la capa de cada una:
   pieza chocaría con la del extremo), y si el pasador no está dentro de ellas es la opción segura.
 * ``meshes``: pares de piezas que engranan (dos engranajes vecinos de una cadena). Tienen que ir
   en la **misma** capa y sus dientes, que se tocan a propósito, no cuentan como choque entre sí.
+* ``order``: pares ``(abajo, arriba)`` que piden ``capa[abajo] <= capa[arriba]`` (por ejemplo los
+  planos ``z`` del personaje); pueden compartir capa si no chocan.
 * ``assign_layers``: CP-SAT. Prueba con 1, 2, … capas hasta que haya solución (el mínimo) y con
   ese número minimiza el largo total de los pasadores (suma de ``max − min`` de capa de sus
   piezas) con un límite de tiempo.
@@ -178,6 +180,7 @@ def _solve(
     time_limit: float,
     minimize_pins: bool,
     same_layer: Collection[frozenset[int]] = (),
+    order: Collection[tuple[int, int]] = (),
 ) -> tuple[dict[str, int], int, bool] | None:
     index = {b.name: i for i, b in enumerate(bodies)}
     model = cp_model.CpModel()
@@ -193,6 +196,8 @@ def _solve(
     for pair in same_layer:
         i, j = sorted(pair)
         model.Add(lay[i] == lay[j])
+    for lo_i, hi_i in order:
+        model.Add(lay[lo_i] <= lay[hi_i])
     lows, highs = [], []
     for pin in pins:
         ids = [index[n] for n in pin.members]
@@ -234,6 +239,7 @@ def assign_layers(
     clearance: float = 0.0,
     time_limit: float = 10.0,
     meshes: Sequence[tuple[str, str]] = (),
+    order: Sequence[tuple[str, str]] = (),
 ) -> LayerPlan:
     """Capa de cada pieza con el mínimo de capas y, con ese mínimo, pasadores lo más cortos.
 
@@ -253,6 +259,14 @@ def assign_layers(
         if a == b:
             raise ValueError(f"{a!r} no engrana consigo mismo")
         same.add(frozenset((index[a], index[b])))
+    ordered: set[tuple[int, int]] = set()
+    for a, b in order:
+        for n in (a, b):
+            if n not in index:
+                raise ValueError(f"un orden nombra una pieza que no existe: {n!r}")
+        if a == b:
+            raise ValueError(f"{a!r} no puede ir antes que sí misma")
+        ordered.add((index[a], index[b]))
     pairs = collisions(bodies, clearance, ignore=same)
     for pin in pins:
         for n in pin.members:
@@ -262,10 +276,10 @@ def assign_layers(
     floor = max([b.layer + 1 for b in bodies if b.layer is not None], default=1)
     start = max(floor, 2 if pairs or pins else 1)  # (los engranajes engranados comparten capa)
     for m in range(start, max_layers + 1):
-        found = _solve(bodies, pairs, pins, conflicts, m, time_limit, False, same)
+        found = _solve(bodies, pairs, pins, conflicts, m, time_limit, False, same, ordered)
         if found is None:
             continue
-        best = _solve(bodies, pairs, pins, conflicts, m, time_limit, True, same)
+        best = _solve(bodies, pairs, pins, conflicts, m, time_limit, True, same, ordered)
         layers, _, optimal = best if best is not None else found
         used = sorted(set(layers.values()))
         if all(b.layer is None for b in bodies):
