@@ -1,6 +1,6 @@
 """Exporta a STL un rig de ejemplo (dos cuadriláteros unidos por una red de engranajes).
 
-    python scripts/export_example.py [carpeta] [mm_por_unidad]
+    python scripts/export_example.py [carpeta] [mm_por_unidad] [perfil: involute|straight]
 
 Escribe ``piezas/``, ``pasadores/``, ``ensamblado.stl`` y ``manifiesto.json``, y además las
 placas de impresión (``placas/`` y ``placas.json``, cama de 256 × 256 mm), y muestra los
@@ -21,10 +21,13 @@ from scripts.preview_layers import example_rig  # noqa: E402
 def main() -> None:
     out = sys.argv[1] if len(sys.argv) > 1 else "export_ejemplo"
     scale = float(sys.argv[2]) if len(sys.argv) > 2 else 10.0
+    profile = sys.argv[3] if len(sys.argv) > 3 else "involute"
     rig = example_rig()
     train, axes = plan_rig_train(rig)
     # anchos de fabricación (no los de detección de choques): eslabón de 8 mm, pasador de 3 mm
-    res = solve_rig_layers(rig, train, axes, n_steps=24, link_width=0.8, pin_radius=0.15)
+    res = solve_rig_layers(
+        rig, train, axes, n_steps=24, link_width=0.8, pin_radius=0.15, gear_profile=profile
+    )
     if not res.ok:
         print("sin capas:", res.plan.problems)
         return

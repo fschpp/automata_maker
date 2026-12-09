@@ -1,10 +1,17 @@
 """Forma de los engranajes de la red y cómo giran (M5, bundle 4). Sin GTK.
 
 * ``gear_outline``: contorno con dientes de flancos rectos (trapecios), pensado para dibujar y
-  para chequear choques; **no es un perfil evolvente** (eso llega con la exportación, M7). La
+  para chequear choques; **no es un perfil evolvente** (ver ``involute_outline``). La
   circunferencia primitiva es la del ``Gear`` (r = m·z/2), la cabeza sobresale ``ADDENDUM``·m y
   el pie se hunde ``DEDENDUM``·m; el diente mide ``TOOTH_FILL`` de medio paso sobre la primitiva
   (el resto es juego).
+* ``involute_outline``: perfil **evolvente** de círculo base r_b = r·cos α (α = 20°): los flancos
+  son evolventes de la circunferencia base desde max(r_b, pie) hasta la cabeza, con un tramo
+  radial hasta el pie si éste queda por debajo de la base y un arco en el fondo. Es el perfil
+  para fabricar (M7): con él dos engranajes a la distancia m·(z₁+z₂)/2 transmiten velocidad
+  constante y no se pisan al girar. El espesor del diente sobre la primitiva es el mismo que el
+  del recto (``TOOTH_FILL`` de medio paso: el resto es juego de impresión). ``outline`` elige
+  entre los dos con ``profile``.
 * ``mesh_phase``: ángulo con que hay que girar un engranaje para que sus dientes entren en los
   huecos de su vecino. Sin esto, dos engranajes que engranan en distancia se dibujarían con los
   dientes pisados.
@@ -29,6 +36,11 @@ DEDENDUM = 1.25  # pie del diente, en módulos
 TOOTH_FILL = 0.9  # fracción de medio paso que ocupa el diente sobre la primitiva
 TIP_TO_PITCH = 0.55  # ancho en la cabeza respecto del ancho sobre la primitiva
 TWO_PI = 2.0 * math.pi
+PRESSURE_ANGLE = math.radians(20.0)  # ángulo de presión del perfil evolvente
+FLANK_POINTS = 8  # puntos por flanco evolvente
+ROOT_POINTS = 3  # puntos intermedios del arco del fondo entre dos dientes
+MIN_TIP_WIDTH = 0.2  # ancho mínimo del diente en la cabeza, en módulos (menos = punta)
+PROFILES = ("straight", "involute")
 
 
 def root_radius(g: Gear) -> float:
@@ -63,6 +75,73 @@ def gear_outline(g: Gear, rotation: float = 0.0) -> np.ndarray:
         ]
     a = np.array(pts)
     return np.column_stack([g.x + a[:, 0] * np.cos(a[:, 1]), g.y + a[:, 0] * np.sin(a[:, 1])])
+
+
+def _inv(a: float) -> float:
+    return math.tan(a) - a
+
+
+def involute_outline(
+    g: Gear,
+    rotation: float = 0.0,
+    pressure_angle: float = PRESSURE_ANGLE,
+    flank_points: int = FLANK_POINTS,
+) -> np.ndarray:
+    """Contorno evolvente del engranaje (N, 2), antihorario, con un diente centrado en
+    ``rotation`` (y uno cada 2π/z). Lanza ``ValueError`` si el diente no tiene forma válida
+    (cabeza en punta, pie que se cruza con el del vecino o ángulo de presión fuera de rango)."""
+    if not (math.isfinite(pressure_angle) and 0.0 < pressure_angle < math.radians(45.0)):
+        raise ValueError("el ángulo de presión tiene que estar entre 0° y 45°")
+    if flank_points < 2:
+        raise ValueError("hacen falta al menos 2 puntos por flanco")
+    z, m = g.teeth, g.module
+    r_p, r_root, r_tip = g.radius, root_radius(g), tip_radius(g)
+    r_b = r_p * math.cos(pressure_angle)
+    w_p = TOOTH_FILL * math.pi / (2.0 * z)  # semiancho angular del diente sobre la primitiva
+
+    def half_width(r: float) -> float:
+        return w_p + _inv(pressure_angle) - _inv(math.acos(min(1.0, r_b / r)))
+
+    w_tip = half_width(r_tip)
+    if not (r_root > 0.0 and r_tip > r_b and 2.0 * w_tip * r_tip >= MIN_TIP_WIDTH * m):
+        raise ValueError(f"engranaje de {z} dientes sin forma válida (cabeza en punta)")
+    r_start = max(r_b, r_root)
+    w_start = half_width(r_start)
+    if not (0.0 < w_start < math.pi / z):
+        raise ValueError(f"engranaje de {z} dientes sin forma válida (el pie se cruza)")
+    # puntos del flanco: uniformes en el desarrollo de la evolvente (t = tan α_r), de pie a cabeza
+    t0 = math.tan(math.acos(min(1.0, r_b / r_start)))
+    t1 = math.tan(math.acos(r_b / r_tip))
+    radii = [
+        r_b * math.hypot(1.0, t0 + (t1 - t0) * k / (flank_points - 1)) for k in range(flank_points)
+    ]
+    radii[0], radii[-1] = r_start, r_tip
+    widths = [half_width(r) for r in radii]
+    base_radial = r_root < r_b  # tramo radial entre el pie y la circunferencia base
+    pitch = TWO_PI / z
+    pts: list[tuple[float, float]] = []
+    for i in range(z):
+        c = rotation + i * pitch
+        if base_radial:
+            pts.append((r_root, c - w_start))
+        pts += [(r, c - w) for r, w in zip(radii, widths, strict=True)]
+        pts.append((r_tip, c))
+        pts += [(r, c + w) for r, w in zip(reversed(radii), reversed(widths), strict=True)]
+        if base_radial:
+            pts.append((r_root, c + w_start))
+        a0, a1 = c + w_start, c + pitch - w_start
+        pts += [(r_root, a0 + (a1 - a0) * k / (ROOT_POINTS + 1)) for k in range(1, ROOT_POINTS + 1)]
+    a = np.array(pts)
+    return np.column_stack([g.x + a[:, 0] * np.cos(a[:, 1]), g.y + a[:, 0] * np.sin(a[:, 1])])
+
+
+def outline(g: Gear, rotation: float = 0.0, profile: str = "straight") -> np.ndarray:
+    """Contorno del engranaje con el perfil pedido (``"straight"`` o ``"involute"``)."""
+    if profile == "straight":
+        return gear_outline(g, rotation)
+    if profile == "involute":
+        return involute_outline(g, rotation)
+    raise ValueError(f"perfil desconocido {profile!r}: usar uno de {PROFILES}")
 
 
 def _wrap(angle: float, period: float) -> float:

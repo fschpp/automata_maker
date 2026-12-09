@@ -15,6 +15,7 @@ máximo de capas) se resuelve de nuevo sin él y el resultado lo dice en ``notes
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Any
 
 from mechchar.core.gearlink import RigAxes
 from mechchar.core.gearnet import GearTrain
@@ -69,13 +70,13 @@ def solve_rig_layers(
     max_layers: int = 12,
     clearance: float = 0.0,
     time_limit: float = 10.0,
-    **build_kwargs: float,
+    **build_kwargs: Any,
 ) -> RigLayers:
     """Capas sin colisión del rig (con la red de engranajes si se da).
 
-    ``build_kwargs`` son los de ``build_layer_problem`` (anchos, espesores, radios). Lanza
-    ``ValueError`` si el ciclo no se puede recorrer o los parámetros no valen; un problema de
-    asignación se informa en ``plan.problems`` (``ok`` falso) y no lanza."""
+    ``build_kwargs`` son los de ``build_layer_problem`` (anchos, espesores, radios y
+    ``gear_profile``). Lanza ``ValueError`` si el ciclo no se puede recorrer o los parámetros no
+    valen; un problema de asignación se informa en ``plan.problems`` (``ok`` falso) y no lanza."""
     problem = build_layer_problem(rig, train, axes, n_steps=n_steps, **build_kwargs)
     order = z_order(rig) if use_part_z else ()
     notes: list[str] = []

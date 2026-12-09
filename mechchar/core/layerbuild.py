@@ -37,7 +37,7 @@ from mechchar.core.assembly import FixedState, PointOnLine, world_point
 from mechchar.core.assembly import Pin as PinConstraint
 from mechchar.core.gearlink import RigAxes
 from mechchar.core.gearnet import GearTrain, representatives
-from mechchar.core.gearshape import gear_outline, gear_rotations
+from mechchar.core.gearshape import PROFILES, gear_rotations, outline
 from mechchar.core.layers import Body, Pin
 from mechchar.core.rig import MultiRig
 
@@ -100,6 +100,7 @@ def build_layer_problem(
     gear_thickness: float = 1.0,
     pin_radius: float = 0.08,
     axle_radius: float = 0.15,
+    gear_profile: str = "straight",
 ) -> LayerProblem:
     """Piezas, pasadores y engranajes del rig a lo largo de un ciclo.
 
@@ -115,6 +116,8 @@ def build_layer_problem(
     ):
         if not (math.isfinite(v) and v > 0.0):
             raise ValueError(f"{name} debe ser positivo")
+    if gear_profile not in PROFILES:
+        raise ValueError(f"gear_profile debe ser uno de {PROFILES}")
     if n_steps < 2:
         raise ValueError("hacen falta al menos 2 pasos del ciclo")
     if (train is None) != (axes is None):
@@ -203,7 +206,7 @@ def build_layer_problem(
     if train is not None and axes is not None:
         _add_gear_train(
             rig, train, axes, states, bodies, pins, meshes, body_of,
-            gear_thickness, axle_radius,
+            gear_thickness, axle_radius, gear_profile,
         )  # fmt: skip
     return LayerProblem(tuple(bodies), tuple(pins), tuple(meshes), n_steps)
 
@@ -242,6 +245,7 @@ def _add_gear_train(
     body_of: dict[int, str],
     gear_thickness: float,
     axle_radius: float,
+    profile: str = "straight",
 ) -> None:
     n_steps = len(states)
     rotations = [gear_rotations(train, 2.0 * math.pi * k / n_steps) for k in range(n_steps)]
@@ -250,7 +254,7 @@ def _add_gear_train(
         row = []
         for gi, g in enumerate(c.gears):
             name = f"engranaje {ci + 1}.{gi + 1}"
-            shapes = tuple(gear_outline(g, rotations[k][ci][gi]) for k in range(n_steps))
+            shapes = tuple(outline(g, rotations[k][ci][gi], profile) for k in range(n_steps))
             bodies.append(Body(name, shapes, gear_thickness))
             row.append(name)
         names.append(row)
