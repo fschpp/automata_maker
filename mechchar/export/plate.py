@@ -1,11 +1,12 @@
 """Placas de impresión (M7, bundle 2). Sin GTK; necesita ``trimesh`` (extra ``export``).
 
-Toma las piezas y los pasadores de ``stl.ExportSet`` y los reparte sobre una o más camas:
+Toma las piezas, los pasadores y los ejes de ``stl.ExportSet`` y los reparte sobre una o más
+camas:
 
 * cada pieza se **gira en el plano** hasta que su rectángulo mínimo orientado queda alineado con
   los ejes (el lado largo sobre X), así ocupa lo menos posible; si así no entra en la cama prueba
   girada 90°;
-* cada **pasador se acuesta** (eje a lo largo de X): impreso de pie las capas quedarían
+* cada **pasador y cada eje se acuesta** (eje a lo largo de X): impreso de pie las capas quedarían
   perpendiculares a su esfuerzo y se parte; acostado es más fuerte y no necesita soporte;
 * el reparto es por **estantes** (filas), con las piezas de mayor a menor alto, y una pieza pasa a
   la placa siguiente cuando no entra en ninguna de las abiertas. Es un empaquetado simple y
@@ -39,7 +40,7 @@ A1_BED_MM = (256.0, 256.0)
 @dataclass(frozen=True)
 class PlacedItem:
     name: str
-    kind: str  # "pieza" | "pasador"
+    kind: str  # "pieza" | "pasador" | "eje"
     x_mm: float  # esquina mínima del rectángulo que ocupa, en coordenadas de la cama
     y_mm: float
     width_mm: float
@@ -121,7 +122,7 @@ def _rotated(mesh, angle: float):
 
 
 def _lay_pin_down(mesh):
-    """Gira un pasador (eje Z) para que su eje quede a lo largo de X."""
+    """Gira un pasador o un eje (eje Z) para que su eje quede a lo largo de X."""
     trimesh = _trimesh()
     out = mesh.copy()
     out.apply_transform(trimesh.transformations.rotation_matrix(math.pi / 2.0, (0.0, 1.0, 0.0)))
@@ -136,10 +137,11 @@ def build_plates(
     spacing_mm: float = 3.0,
     pins_flat: bool = True,
 ) -> PlateSet:
-    """Reparte las piezas y los pasadores de ``exp`` sobre camas de ``bed_mm``.
+    """Reparte las piezas, los pasadores y los ejes de ``exp`` sobre camas de ``bed_mm``.
 
     ``margin_mm``: borde libre de la cama. ``spacing_mm``: separación entre piezas (que no se
-    peguen entre sí al imprimir). ``pins_flat``: acostar los pasadores (por defecto sí)."""
+    peguen entre sí al imprimir). ``pins_flat``: acostar los pasadores y los ejes (por defecto
+    sí)."""
     bw, bh = (float(v) for v in bed_mm)
     for name, v in (("el ancho de la cama", bw), ("el alto de la cama", bh)):
         if not (math.isfinite(v) and v > 0.0):
@@ -157,8 +159,9 @@ def build_plates(
     oriented: list[tuple[str, str, Any, float, float, float]] = []  # name, kind, mesh, w, h, deg
     sources = [("pieza", n, m) for n, m in exp.pieces.items()]
     sources += [("pasador", n, m) for n, m in exp.pins.items()]
+    sources += [("eje", n, m) for n, m in exp.axles.items()]
     for kind, name, mesh in sources:
-        base = _lay_pin_down(mesh) if (kind == "pasador" and pins_flat) else mesh
+        base = _lay_pin_down(mesh) if (kind in ("pasador", "eje") and pins_flat) else mesh
         angle = _long_axis_angle(base)
         for extra in (0.0, math.pi / 2.0):  # primero con el lado largo sobre X, si no, girada 90°
             cand = _rotated(base, angle + extra)

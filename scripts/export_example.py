@@ -2,9 +2,10 @@
 
     python scripts/export_example.py [carpeta] [mm_por_unidad] [perfil: involute|straight]
 
-Escribe ``piezas/``, ``pasadores/``, ``ensamblado.stl`` y ``manifiesto.json``, y además las
-placas de impresión (``placas/`` y ``placas.json``, cama de 256 × 256 mm), y muestra los
-problemas de fabricación que encuentre. No necesita GTK; sí ``trimesh`` (extra ``export``).
+Escribe ``piezas/``, ``pasadores/``, ``ejes/`` (con el eje de entrada, que sobresale para acoplar
+la manivela o el motor), ``ensamblado.stl`` y ``manifiesto.json``, y además las placas de
+impresión (``placas/`` y ``placas.json``, cama de 256 × 256 mm), y muestra los problemas de
+fabricación que encuentre. No necesita GTK; sí ``trimesh`` (extra ``export``).
 """
 
 from __future__ import annotations
@@ -33,7 +34,13 @@ def main() -> None:
         return
     exp = build_export(res, scale=scale)
     paths = write_export(exp, out)
-    print(f"{res.plan.n_layers} capas, {len(exp.pieces)} piezas, {len(exp.pins)} pasadores")
+    print(
+        f"{res.plan.n_layers} capas, {len(exp.pieces)} piezas, {len(exp.pins)} pasadores, "
+        f"{len(exp.axles)} ejes"
+    )
+    for a in exp.manifest["axles"]:
+        role = f"de entrada, sale por {a['side']} {a['protrusion_mm']:g} mm" if a["input"] else ""
+        print(f"  eje {a['name']}: {a['length_mm']:.1f} mm {role}".rstrip())
     print(f"{len(paths)} archivos en {out}/")
     for p in exp.problems:
         print("  aviso:", p)

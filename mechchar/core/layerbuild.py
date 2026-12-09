@@ -17,6 +17,12 @@ engranajes que engranan.
 * **Red de engranajes** (opcional): cada engranaje con sus dientes girando con el eje de entrada,
   los vecinos de cada cadena como ``meshes``, y un eje común por cada eje con engranajes que
   une los engranajes de ese eje y las manivelas de los mecanismos que lo comparten.
+* **Ejes cilíndricos** (``LayerProblem.axles``, M7): uno por cada punto donde gira algo de la red,
+  con las piezas que lleva. Los que unen dos piezas o más son además un ``Pin`` del problema (el
+  solver cuida que nada se meta entre ellas); los de una sola pieza —un engranaje intermedio, o
+  la manivela de un mecanismo sin engranajes— no condicionan las capas y solo existen para
+  exportarlos. Uno es el **eje de entrada** (el del mecanismo ``root``): el que recibe la manivela
+  o el motor.
 
 No se asigna ninguna capa acá (eso es ``layers.assign_layers``). ``Part.z`` del personaje no
 va como capa fija (dos piezas unidas por un pivote comparten ``z`` y tienen que ir en capas
@@ -46,11 +52,29 @@ KEY_DECIMALS = 9  # dos puntos locales que coinciden hasta aquí son el mismo pa
 
 
 @dataclass(frozen=True)
+class AxleSpec:
+    """Eje cilíndrico perpendicular a las capas, fijo en (``x``, ``y``).
+
+    ``members``: las piezas que lleva (engranajes y manivelas). ``pin``: su índice en
+    ``LayerProblem.pins`` si une dos piezas o más (entonces el solver ya lo conoce), o ``None``.
+    ``input``: es el eje de entrada de la red (donde se acopla la manivela o el motor)."""
+
+    name: str
+    x: float
+    y: float
+    members: tuple[str, ...]
+    radius: float
+    input: bool = False
+    pin: int | None = None
+
+
+@dataclass(frozen=True)
 class LayerProblem:
     bodies: tuple[Body, ...]
     pins: tuple[Pin, ...]
     meshes: tuple[tuple[str, str], ...]
     n_steps: int
+    axles: tuple[AxleSpec, ...] = ()
 
 
 def _ring(geom) -> np.ndarray:
@@ -203,12 +227,13 @@ def build_layer_problem(
             pair = tuple(body_of.get(sub.first + g) for g in (mech.gear1, mech.gear2))
             if pair[0] is not None and pair[1] is not None:
                 meshes.append((pair[0], pair[1]))
+    axle_specs: list[AxleSpec] = []
     if train is not None and axes is not None:
         _add_gear_train(
             rig, train, axes, states, bodies, pins, meshes, body_of,
-            gear_thickness, axle_radius, gear_profile,
+            gear_thickness, axle_radius, gear_profile, axle_specs,
         )  # fmt: skip
-    return LayerProblem(tuple(bodies), tuple(pins), tuple(meshes), n_steps)
+    return LayerProblem(tuple(bodies), tuple(pins), tuple(meshes), n_steps, tuple(axle_specs))
 
 
 def z_order(rig: MultiRig, tol: float = 1e-6) -> tuple[tuple[str, str], ...]:
@@ -246,6 +271,7 @@ def _add_gear_train(
     gear_thickness: float,
     axle_radius: float,
     profile: str = "straight",
+    axle_specs: list[AxleSpec] | None = None,
 ) -> None:
     n_steps = len(states)
     rotations = [gear_rotations(train, 2.0 * math.pi * k / n_steps) for k in range(n_steps)]
@@ -260,18 +286,35 @@ def _add_gear_train(
         names.append(row)
         meshes.extend(zip(row, row[1:], strict=False))
 
+    specs = axle_specs if axle_specs is not None else []
     rep = representatives(train.axes)
     on_axis: dict[int, list[str]] = {}
     for ci, c in enumerate(train.connections):
         on_axis.setdefault(c.a, []).append(names[ci][0])
         on_axis.setdefault(c.b, []).append(names[ci][-1])
-    for i, gears in on_axis.items():
+    # primero los ejes con engranajes (en el orden de siempre: el de los pasadores del solver no
+    # cambia) y después los que solo llevan manivelas, como el de un mecanismo sin red
+    order = [*on_axis, *(i for i in sorted(set(rep)) if i not in on_axis)]
+    for i in order:
+        gears = on_axis.get(i, [])
         cranks = [
             body_of[rig.subs[k].drive.comp]
             for k in range(len(rig.subs))
             if rep[k] == i and rig.subs[k].drive.comp in body_of
         ]
         members = tuple(dict.fromkeys([*gears, *cranks]))
+        if not members:
+            continue
+        ax = train.axes[i]
+        pin_index = None
         if len(members) >= 2:
-            ax = train.axes[i]
+            pin_index = len(pins)
             pins.append(Pin(members, np.array([[ax.x, ax.y]] * n_steps), axle_radius))
+        specs.append(
+            AxleSpec(ax.name, ax.x, ax.y, members, axle_radius, i == rep[train.root], pin_index)
+        )
+    for ci, c in enumerate(train.connections):  # cada intermedio gira sobre su propio eje
+        for gi, g in enumerate(c.gears[1:-1], start=1):
+            specs.append(
+                AxleSpec(f"intermedio {ci + 1}.{gi}", g.x, g.y, (names[ci][gi],), axle_radius)
+            )

@@ -43,10 +43,13 @@ def test_safe_name_drops_accents_spaces_and_signs():
 # --- las piezas --------------------------------------------------------------------------------
 
 
-def test_there_is_one_watertight_piece_per_body_and_one_pin_per_pin(res, exp):
+def test_there_is_one_watertight_piece_per_body_and_one_pin_per_pin_that_is_not_an_axle(res, exp):
+    axle_pins = [a for a in res.problem.axles if a.pin is not None]
     assert len(exp.pieces) == len(res.problem.bodies)
-    assert len(exp.pins) == len(res.problem.pins)
+    assert len(exp.pins) == len(res.problem.pins) - len(axle_pins)  # los ejes salen en ``ejes``
+    assert len(exp.axles) == len(res.problem.axles)
     assert all(m.is_watertight for m in [*exp.pieces.values(), *exp.pins.values()])
+    assert all(m.is_watertight for m in exp.axles.values())
     assert exp.assembled.is_watertight
 
 
@@ -83,7 +86,9 @@ def test_each_member_gets_a_hole_of_pin_radius_plus_clearance(res):
 def test_clearance_makes_the_holes_bigger_and_the_piece_lighter(res):
     tight = build_export(res, clearance_mm=0.0)
     loose = build_export(res, clearance_mm=0.6)
-    with_holes = {e["file"].split("/")[1][:-4] for e in tight.manifest["pieces"] if e["holes"]}
+    with_holes = {
+        e["file"].split("/")[1][:-4] for e in tight.manifest["pieces"] if e["holes"] or e["axles"]
+    }
     assert with_holes
     for name in tight.pieces:
         if name in with_holes:
@@ -104,7 +109,10 @@ def test_scale_is_linear_in_the_coordinates_and_cubic_in_the_volume(res):
 
 def test_each_pin_crosses_all_the_layers_of_its_members_and_sticks_out(res, exp):
     extra = 1.0  # mm
-    for entry, pin in zip(exp.manifest["pins"], res.problem.pins, strict=True):
+    joints = [p for k, p in enumerate(res.problem.pins)
+              if k not in {a.pin for a in res.problem.axles}]  # fmt: skip
+    assert joints
+    for entry, pin in zip(exp.manifest["pins"], joints, strict=True):
         z0 = min(b.z0 for b in res.bodies if b.name in pin.members) * 10.0
         z1 = max(b.z1 for b in res.bodies if b.name in pin.members) * 10.0
         assert entry["length_mm"] == pytest.approx(z1 - z0 + 2 * extra)
@@ -137,9 +145,9 @@ def test_write_export_creates_the_files_and_the_manifest_matches(exp, tmp_path):
     root = tmp_path / "salida"
     assert (root / "ensamblado.stl").stat().st_size > 0
     man = json.loads((root / "manifiesto.json").read_text(encoding="utf-8"))
-    for entry in [*man["pieces"], *man["pins"]]:
+    for entry in [*man["pieces"], *man["pins"], *man["axles"]]:
         assert (root / entry["file"]).stat().st_size > 0
-    assert len(paths) == len(exp.pieces) + len(exp.pins) + 2
+    assert len(paths) == len(exp.pieces) + len(exp.pins) + len(exp.axles) + 2
     assert not list(root.glob("*.tmp"))
 
 

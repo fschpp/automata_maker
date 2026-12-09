@@ -51,10 +51,10 @@ def items_of(ps):
 # --- el ejemplo real ---------------------------------------------------------------------------
 
 
-def test_every_piece_and_pin_is_on_exactly_one_plate(exp):
+def test_every_piece_pin_and_axle_is_on_exactly_one_plate(exp):
     ps = build_plates(exp)
     names = sorted(it.name for it in items_of(ps))
-    assert names == sorted([*exp.pieces, *exp.pins])
+    assert names == sorted([*exp.pieces, *exp.pins, *exp.axles])
 
 
 def test_everything_lies_on_z_zero_inside_the_bed_with_its_margin(exp):
@@ -70,7 +70,7 @@ def test_everything_lies_on_z_zero_inside_the_bed_with_its_margin(exp):
 
 def test_placing_does_not_change_the_volume_of_any_piece(exp):
     ps = build_plates(exp)
-    originals = {**exp.pieces, **exp.pins}
+    originals = {**exp.pieces, **exp.pins, **exp.axles}
     for p in ps.plates:
         for name, mesh in p.parts.items():
             assert mesh.volume == pytest.approx(originals[name].volume, rel=1e-9)
@@ -191,7 +191,9 @@ def test_write_plates_creates_the_files_and_the_manifest_matches(exp, tmp_path):
     assert [p["file"] for p in man["plates"]] == [
         f"placas/placa_{p.index:02d}.stl" for p in ps.plates
     ]
-    assert sum(len(p["items"]) for p in man["plates"]) == len(exp.pieces) + len(exp.pins)
+    assert sum(len(p["items"]) for p in man["plates"]) == (
+        len(exp.pieces) + len(exp.pins) + len(exp.axles)
+    )
     for plate, entry in zip(ps.plates, man["plates"], strict=True):
         back = trimesh.load(tmp_path / entry["file"])
         assert back.volume == pytest.approx(plate.mesh.volume, rel=1e-4)
