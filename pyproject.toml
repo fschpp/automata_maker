@@ -14,7 +14,7 @@ dependencies = ["numpy", "scipy", "shapely"]
 ui = ["PyGObject"]
 layers = ["ortools"]
 export = ["trimesh"]
-dev = ["pytest", "pytest-benchmark", "ruff", "mypy", "ortools"]
+dev = ["pytest", "pytest-benchmark", "ruff", "mypy", "ortools", "trimesh"]
 
 [project.scripts]
 mechchar = "mechchar.cli:main"
