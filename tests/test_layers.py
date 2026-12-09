@@ -384,3 +384,62 @@ def test_order_does_not_break_the_minimum_when_it_is_compatible():
     bs = [still("a", 0, 0), still("b", 0.5, 0), still("c", 5, 0)]
     assert assign_layers(bs).n_layers == 2
     assert assign_layers(bs, order=[("a", "b")]).n_layers == 2
+
+
+# --- eje que sobresale por un extremo (eje de entrada) -----------------------------------------
+
+
+def axle_case(open_end=True, a_layer=None, b_layer=None):
+    """Dos piezas ``a`` y ``b`` que se pisan y cruzan el eje (en 0, 0) de ``m1`` y ``m2``."""
+    bodies = [
+        still("m1", -3, 0, 0.3),  # los miembros están lejos: al eje lo cruzan a y b
+        still("m2", 3, 0, 0.3),
+        still("a", 0, 0, 0.5, layer=a_layer),
+        still("b", 0.2, 0, 0.5, layer=b_layer),
+    ]
+    pin = Pin(("m1", "m2"), np.zeros((STEPS, 2)), 0.1, open_end=open_end)
+    return bodies, [pin]
+
+
+def test_a_plain_pin_lets_the_crossing_pieces_sit_on_both_sides():
+    bodies, pins = axle_case(open_end=False, a_layer=0, b_layer=3)
+    plan = assign_layers(bodies, pins)
+    assert plan.ok and plan.n_layers == 4
+    assert sorted((plan.layers["m1"], plan.layers["m2"])) == [1, 2]
+
+
+def test_an_open_end_axle_with_crossing_pieces_on_both_sides_has_no_solution():
+    bodies, pins = axle_case(a_layer=0, b_layer=3)
+    bodies[0] = still("m1", -3, 0, 0.3, layer=1)  # el eje queda entre a y b, que lo cruzan
+    bodies[1] = still("m2", 3, 0, 0.3, layer=2)
+    plan = assign_layers(bodies, pins, max_layers=8)
+    assert not plan.ok and plan.problems and plan.layers == {}
+    assert assign_layers(bodies, pins, max_layers=8, open_ends=False).ok  # sin la condición, sí
+
+
+def test_an_open_end_axle_puts_every_crossing_piece_on_one_side():
+    bodies, pins = axle_case()
+    plan = assign_layers(bodies, pins)
+    ls = plan.layers
+    assert plan.ok and plan.n_layers == 4 and ls["a"] != ls["b"]
+    lo, hi = sorted((ls["m1"], ls["m2"]))
+    assert max(ls["a"], ls["b"]) < lo or min(ls["a"], ls["b"]) > hi
+    assert hi - lo == 1
+
+
+def test_pieces_that_miss_the_axle_do_not_condition_it():
+    bodies, pins = axle_case()
+    far = [*bodies[:2], still("a", 5, 0), still("b", 5.2, 0)]
+    plan = assign_layers(far, pins)
+    assert plan.ok and plan.n_layers == 2  # a y b se pisan entre sí, el eje no las condiciona
+
+
+def test_the_open_side_can_be_the_bottom_when_the_top_is_taken():
+    bodies, pins = axle_case()
+    # ``a`` ya está en la capa de más arriba que se le permite a una pieza que pisa el eje
+    bodies[2] = still("a", 0, 0, 0.5, layer=3)
+    bodies[0] = still("m1", -3, 0, 0.3, layer=0)
+    plan = assign_layers(bodies, pins)
+    assert plan.ok
+    ls = plan.layers
+    assert ls["a"] == 3 and ls["b"] > max(ls["m1"], ls["m2"])  # sale por abajo: todo va encima

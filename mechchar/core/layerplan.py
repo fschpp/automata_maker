@@ -20,7 +20,7 @@ from typing import Any
 from mechchar.core.gearlink import RigAxes
 from mechchar.core.gearnet import GearTrain
 from mechchar.core.layerbuild import LayerProblem, build_layer_problem, z_order
-from mechchar.core.layers import LayerPlan, assign_layers, layer_offsets
+from mechchar.core.layers import LayerPlan, assign_layers, layer_offsets, pin_conflicts
 from mechchar.core.rig import MultiRig
 
 
@@ -66,6 +66,7 @@ def solve_rig_layers(
     axes: RigAxes | None = None,
     *,
     use_part_z: bool = True,
+    free_input_axle: bool = True,
     n_steps: int = 24,
     max_layers: int = 12,
     clearance: float = 0.0,
@@ -74,27 +75,52 @@ def solve_rig_layers(
 ) -> RigLayers:
     """Capas sin colisión del rig (con la red de engranajes si se da).
 
+    ``free_input_axle`` (por defecto sí) le pide al solver que el eje de entrada tenga un lado
+    libre de piezas que lo pisen (arriba o abajo), para acoplar la manivela o el motor.
     ``build_kwargs`` son los de ``build_layer_problem`` (anchos, espesores, radios y
     ``gear_profile``). Lanza ``ValueError`` si el ciclo no se puede recorrer o los parámetros no
     valen; un problema de asignación se informa en ``plan.problems`` (``ok`` falso) y no lanza."""
     problem = build_layer_problem(rig, train, axes, n_steps=n_steps, **build_kwargs)
     order = z_order(rig) if use_part_z else ()
     notes: list[str] = []
-    plan = assign_layers(
-        problem.bodies, problem.pins, max_layers=max_layers, clearance=clearance,
-        time_limit=time_limit, meshes=problem.meshes, order=order,
-    )  # fmt: skip
+
+    def solve(with_order: bool, open_ends: bool) -> LayerPlan:
+        return assign_layers(
+            problem.bodies, problem.pins, max_layers=max_layers, clearance=clearance,
+            time_limit=time_limit, meshes=problem.meshes, order=order if with_order else (),
+            open_ends=open_ends,
+        )  # fmt: skip
+
+    # Lo que se suelta primero es el orden de ``Part.z`` (una preferencia); el lado libre del eje
+    # de entrada es de fabricación y se suelta al final.
+    plan = solve(bool(order), free_input_axle)
     used = bool(order)
     if order and not plan.ok:
-        plan = assign_layers(
-            problem.bodies, problem.pins, max_layers=max_layers, clearance=clearance,
-            time_limit=time_limit, meshes=problem.meshes,
-        )  # fmt: skip
+        plan = solve(False, free_input_axle)
         used = False
         notes.append(
             "con el orden de los planos z del personaje no hay capas posibles: "
             "se resolvió sin ese orden"
         )
+    if free_input_axle and not plan.ok and any(p.open_end for p in problem.pins):
+        plan = solve(used, False)
+        if not plan.ok and used:
+            plan = solve(False, False)
+            used = False
+        if plan.ok:
+            ends = [k for k, p in enumerate(problem.pins) if p.open_end]
+            blockers = sorted(
+                {
+                    problem.bodies[i].name
+                    for k, i in pin_conflicts(problem.bodies, problem.pins, clearance)
+                    if k in ends
+                }
+            )
+            notes.append(
+                "no hay capas posibles con el eje de entrada libre por un lado (lo pisan "
+                f"{', '.join(blockers) or 'otras piezas'}): se resolvió sin esa condición y el "
+                "eje puede quedar cubierto"
+            )
     if not plan.ok:
         return RigLayers(problem, plan, (), (), (), used, tuple(notes))
     thickness, z = layer_offsets(plan, problem.bodies)

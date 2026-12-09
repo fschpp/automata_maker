@@ -5,6 +5,7 @@ import math
 
 import numpy as np
 import pytest
+from shapely.geometry import Point, Polygon
 
 pytest.importorskip("ortools")
 pytest.importorskip("trimesh")
@@ -357,3 +358,55 @@ def test_the_biped_legs_share_one_input_axle_through_both_cranks(biped):
     assert entry["input"] and entry["members"] == list(a.members)
     assert entry["z0_mm"] <= bottom and entry["z1_mm"] >= top  # cruza las dos manivelas
     assert exp.axles["eje_entrada_l_leg"].is_watertight
+
+
+# --- el solver de capas deja libre el eje de entrada ----------------------------------------------
+
+
+def test_only_the_input_axle_is_an_open_end_pin(two):
+    _, _, _, res = two
+    p = res.problem
+    for a in p.axles:
+        if a.pin is not None:
+            assert p.pins[a.pin].open_end == a.input
+    assert sum(pin.open_end for pin in p.pins) == 1
+    assert not any(pin.open_end for pin in build_layer_problem(two[0]).pins)  # sin red: ninguno
+
+
+def test_the_input_axle_of_the_two_mechanisms_is_free_and_exports_without_warnings(two, exp):
+    _, _, _, res = two
+    assert res.notes == () and exp.ok
+    (entry,) = (a for a in exp.manifest["axles"] if a["input"])
+    assert entry["side"] in ("top", "bottom")
+    spec = next(a for a in res.problem.axles if a.input)
+    placed = {b.name: b for b in res.bodies}
+    z0 = min(placed[m].z0 for m in spec.members)
+    z1 = max(placed[m].z1 for m in spec.members)
+    # nada que pise al eje de entrada del lado por el que sale, en toda la longitud que sobresale
+    band = (z1, z1 + 25.0 / SCALE) if entry["side"] == "top" else (z0 - 25.0 / SCALE, z0)
+    for b in res.problem.bodies:
+        if b.name in spec.members:
+            continue
+        pb = placed[b.name]
+        if pb.z1 > band[0] + 1e-9 and pb.z0 < band[1] - 1e-9:
+            circle = Point(spec.x, spec.y).buffer(spec.radius)
+            assert not any(
+                Polygon(np.asarray(s)).buffer(0).intersection(circle).area > 1e-12
+                for s in b.shapes
+            ), f"{b.name} pisa al eje de entrada"
+
+
+def test_the_biped_input_axle_cannot_be_free_and_the_plan_says_why(leg_mechanism):  # noqa: F811
+    """Las dos piernas comparten el eje y el acoplador de cada una pisa el eje y el pasador de
+    manivela de la otra: uno tiene que ir de cada lado del eje, así que ningún lado queda libre
+    (no es cuestión de la cantidad de capas)."""
+    rig = MultiRig(biped_character(), make_specs(leg_mechanism))
+    train, axes = plan_rig_train(rig)
+    kw = {"n_steps": 12, "link_width": 0.3, "pin_radius": 0.08, "axle_radius": 0.08}
+    res = solve_rig_layers(rig, train, axes, **kw)
+    assert res.ok  # se cae a la solución de siempre, no se devuelve un plan roto
+    assert any("eje de entrada libre" in n and "l_leg:coupler" in n for n in res.notes)
+    assert any("r_leg:coupler" in n for n in res.notes)
+    raw = solve_rig_layers(rig, train, axes, free_input_axle=False, **kw)
+    assert raw.ok and raw.notes == ()
+    assert raw.plan.n_layers == res.plan.n_layers

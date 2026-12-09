@@ -307,11 +307,14 @@ def _add_gear_train(
             continue
         ax = train.axes[i]
         pin_index = None
+        is_input = i == rep[train.root]
         if len(members) >= 2:
             pin_index = len(pins)
-            pins.append(Pin(members, np.array([[ax.x, ax.y]] * n_steps), axle_radius))
+            pins.append(  # el eje de entrada sobresale por un extremo: ese lado queda libre
+                Pin(members, np.array([[ax.x, ax.y]] * n_steps), axle_radius, open_end=is_input)
+            )
         specs.append(
-            AxleSpec(ax.name, ax.x, ax.y, members, axle_radius, i == rep[train.root], pin_index)
+            AxleSpec(ax.name, ax.x, ax.y, members, axle_radius, is_input, pin_index)
         )
     for ci, c in enumerate(train.connections):  # cada intermedio gira sobre su propio eje
         for gi, g in enumerate(c.gears[1:-1], start=1):

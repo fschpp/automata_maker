@@ -13,6 +13,11 @@ contorno proyectado en cada paso del ciclo y devuelve la capa de cada una:
   paper. Los extremos se prohíben también porque en la capa de una pieza del pasador ya está su
   agujero; con un pasador dentro de sus piezas es lo mismo que prohibir solo «en medio» (esa
   pieza chocaría con la del extremo), y si el pasador no está dentro de ellas es la opción segura.
+* ``Pin.open_end``: el pasador es un eje que sobresale por un extremo (el eje de entrada, donde se\
+  acopla la manivela o el motor). Con ``assign_layers(open_ends=True)`` el solver elige un lado\
+  (arriba o abajo) y ninguna pieza que pise al eje puede quedar de ese lado: las que lo pisan van\
+  todas por debajo de la capa más baja del eje (sale por arriba) o todas por encima de la más\
+  alta (sale por abajo).\
 * ``meshes``: pares de piezas que engranan (dos engranajes vecinos de una cadena). Tienen que ir
   en la **misma** capa y sus dientes, que se tocan a propósito, no cuentan como choque entre sí.
 * ``order``: pares ``(abajo, arriba)`` que piden ``capa[abajo] <= capa[arriba]`` (por ejemplo los
@@ -67,6 +72,7 @@ class Pin:
     members: tuple[str, ...]
     path: np.ndarray
     radius: float = 0.1
+    open_end: bool = False  # sobresale por un extremo: ese lado tiene que quedar libre
 
     def __post_init__(self) -> None:
         if len(set(self.members)) < 2:
@@ -181,6 +187,7 @@ def _solve(
     minimize_pins: bool,
     same_layer: Collection[frozenset[int]] = (),
     order: Collection[tuple[int, int]] = (),
+    open_ends: bool = False,
 ) -> tuple[dict[str, int], int, bool] | None:
     index = {b.name: i for i, b in enumerate(bodies)}
     model = cp_model.CpModel()
@@ -210,12 +217,21 @@ def _solve(
         model.AddMaxEquality(hi, [lay[i] for i in ids])
         lows.append(lo)
         highs.append(hi)
+    # lado libre de cada eje que sobresale: ``top_free`` = sale por arriba (nada que lo pise arriba)
+    top_free = {
+        k: model.NewBoolVar(f"top_free{k}")
+        for k, pin in enumerate(pins)
+        if open_ends and pin.open_end
+    }
     for k, i in conflicts:
         below = model.NewBoolVar(f"below{k}_{i}")
         above = model.NewBoolVar(f"above{k}_{i}")
         model.Add(lay[i] < lows[k]).OnlyEnforceIf(below)
         model.Add(lay[i] > highs[k]).OnlyEnforceIf(above)
         model.AddBoolOr([below, above])  # nunca en [lo, hi]
+        if k in top_free:
+            model.AddImplication(top_free[k], below)  # sale por arriba: la pieza queda debajo
+            model.AddImplication(top_free[k].Not(), above)  # sale por abajo: queda encima
     total = sum(highs[k] - lows[k] for k in range(len(pins))) if pins else 0
     if minimize_pins and pins:
         model.Minimize(total)
@@ -240,11 +256,13 @@ def assign_layers(
     time_limit: float = 10.0,
     meshes: Sequence[tuple[str, str]] = (),
     order: Sequence[tuple[str, str]] = (),
+    open_ends: bool = True,
 ) -> LayerPlan:
     """Capa de cada pieza con el mínimo de capas y, con ese mínimo, pasadores lo más cortos.
 
-    Si con ``max_layers`` no hay solución, el plan trae el motivo en ``problems`` y ninguna
-    capa inventada."""
+    ``open_ends`` (por defecto sí): los pasadores con ``open_end`` dejan libre un extremo. Si con
+    ``max_layers`` no hay solución, el plan trae el motivo en ``problems`` y ninguna capa
+    inventada."""
     if max_layers < 1:
         raise ValueError("max_layers debe ser al menos 1")
     _check_steps(bodies)
@@ -276,10 +294,14 @@ def assign_layers(
     floor = max([b.layer + 1 for b in bodies if b.layer is not None], default=1)
     start = max(floor, 2 if pairs or pins else 1)  # (los engranajes engranados comparten capa)
     for m in range(start, max_layers + 1):
-        found = _solve(bodies, pairs, pins, conflicts, m, time_limit, False, same, ordered)
+        found = _solve(
+            bodies, pairs, pins, conflicts, m, time_limit, False, same, ordered, open_ends
+        )
         if found is None:
             continue
-        best = _solve(bodies, pairs, pins, conflicts, m, time_limit, True, same, ordered)
+        best = _solve(
+            bodies, pairs, pins, conflicts, m, time_limit, True, same, ordered, open_ends
+        )
         layers, _, optimal = best if best is not None else found
         used = sorted(set(layers.values()))
         if all(b.layer is None for b in bodies):
