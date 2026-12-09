@@ -39,7 +39,10 @@ TWO_PI = 2.0 * math.pi
 PRESSURE_ANGLE = math.radians(20.0)  # ángulo de presión del perfil evolvente
 FLANK_POINTS = 8  # puntos por flanco evolvente
 ROOT_POINTS = 3  # puntos intermedios del arco del fondo entre dos dientes
+ROOT_FILLET = 0.15  # radio del redondeo del pie del diente, en módulos (0 = esquina viva)
 MIN_TIP_WIDTH = 0.2  # ancho mínimo del diente en la cabeza, en módulos (menos = punta)
+MAX_ROOT_FILLET = 0.25  # por encima, el redondeo se come el juego del pie
+ROUND_SEGMENTS = 4  # segmentos por cuarto de circunferencia del redondeo
 PROFILES = ("straight", "involute")
 
 
@@ -86,10 +89,19 @@ def involute_outline(
     rotation: float = 0.0,
     pressure_angle: float = PRESSURE_ANGLE,
     flank_points: int = FLANK_POINTS,
+    root_fillet: float = ROOT_FILLET,
 ) -> np.ndarray:
     """Contorno evolvente del engranaje (N, 2), antihorario, con un diente centrado en
     ``rotation`` (y uno cada 2π/z). Lanza ``ValueError`` si el diente no tiene forma válida
-    (cabeza en punta, pie que se cruza con el del vecino o ángulo de presión fuera de rango)."""
+    (cabeza en punta, pie que se cruza con el del vecino o ángulo de presión fuera de rango).
+
+    ``root_fillet`` (en módulos): radio con que se redondea el pie del diente, donde el flanco
+    se une al fondo (una esquina viva concentra el esfuerzo y se rompe en una pieza impresa). El
+    redondeo solo suma material en el hueco, dentro del juego que deja el pie (``DEDENDUM`` -
+    ``ADDENDUM`` módulos), así que no choca con la cabeza del engranaje vecino. 0 lo
+    desactiva."""
+    if not (math.isfinite(root_fillet) and 0.0 <= root_fillet <= MAX_ROOT_FILLET):
+        raise ValueError(f"root_fillet tiene que estar entre 0 y {MAX_ROOT_FILLET:g} módulos")
     if not (math.isfinite(pressure_angle) and 0.0 < pressure_angle < math.radians(45.0)):
         raise ValueError("el ángulo de presión tiene que estar entre 0° y 45°")
     if flank_points < 2:
@@ -132,7 +144,22 @@ def involute_outline(
         a0, a1 = c + w_start, c + pitch - w_start
         pts += [(r_root, a0 + (a1 - a0) * k / (ROOT_POINTS + 1)) for k in range(1, ROOT_POINTS + 1)]
     a = np.array(pts)
-    return np.column_stack([g.x + a[:, 0] * np.cos(a[:, 1]), g.y + a[:, 0] * np.sin(a[:, 1])])
+    xy = np.column_stack([g.x + a[:, 0] * np.cos(a[:, 1]), g.y + a[:, 0] * np.sin(a[:, 1])])
+    return _round_root(xy, root_fillet * m) if root_fillet > 0.0 else xy
+
+
+def _round_root(xy: np.ndarray, radius: float) -> np.ndarray:
+    """Redondea las esquinas cóncavas del contorno ``xy`` con un cierre morfológico de ``radius``.
+    Se une con el contorno original para que las esquinas convexas (la cabeza) queden exactas."""
+    from shapely.geometry import Polygon
+    from shapely.geometry.polygon import orient
+
+    poly = Polygon(xy)
+    closed = poly.buffer(radius, quad_segs=ROUND_SEGMENTS).buffer(-radius, quad_segs=ROUND_SEGMENTS)
+    rounded = poly.union(closed)
+    if rounded.is_empty or rounded.geom_type != "Polygon":  # no debería pasar con un diente válido
+        return xy
+    return np.asarray(orient(rounded, 1.0).exterior.coords)[:-1]
 
 
 def outline(g: Gear, rotation: float = 0.0, profile: str = "straight") -> np.ndarray:

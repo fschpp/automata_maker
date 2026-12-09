@@ -31,7 +31,7 @@ def test_the_outline_is_a_valid_counterclockwise_polygon(z):
 @pytest.mark.parametrize("z", TEETH)
 def test_radii_stay_between_root_and_tip(z):
     g = Gear(2.0, -1.0, z, 0.5)
-    r = np.hypot(*(involute_outline(g) - (g.x, g.y)).T)
+    r = np.hypot(*(involute_outline(g, root_fillet=0.0) - (g.x, g.y)).T)
     assert r.max() == pytest.approx(tip_radius(g), rel=1e-9)
     assert r.min() == pytest.approx(root_radius(g), rel=1e-9)
 
@@ -65,7 +65,7 @@ def test_the_flanks_are_involutes_of_the_base_circle(z):
     tramo del flanco pasa a r_b del centro (se comprueba con la poligonal, sin la fórmula)."""
     g = Gear(0.0, 0.0, z, 1.0)
     r_b = g.radius * math.cos(PRESSURE_ANGLE)
-    pts = involute_outline(g)
+    pts = involute_outline(g, root_fillet=0.0)
     found = 0
     for a, b in zip(pts[: len(pts) // z], pts[1 : len(pts) // z], strict=False):
         ra, rb = math.hypot(*a), math.hypot(*b)
@@ -234,3 +234,38 @@ def test_involute_gears_go_through_layers_and_export(rig_and_train):
     body = gear_bodies(res.problem)[0]
     mesh = gears[next(iter(gears))]
     assert mesh.volume < Polygon(body.shapes[0]).area * body.thickness * 10.0**3
+
+
+@pytest.mark.parametrize("z", [12, 20, 30])
+def test_the_root_fillet_adds_material_only_in_the_gaps_and_keeps_the_tip(z):
+    g = Gear(0.0, 0.0, z, 1.0)
+    sharp = Polygon(involute_outline(g, root_fillet=0.0))
+    round_ = Polygon(involute_outline(g))
+    assert round_.is_valid and round_.exterior.is_ccw
+    assert round_.contains(sharp.buffer(-1e-9))  # solo suma material
+    extra = round_.difference(sharp).area
+    assert 0.0 < extra < 0.2 * g.module**2 * z  # un redondeo, no un relleno
+    r = np.hypot(*(np.asarray(round_.exterior.coords) - (g.x, g.y)).T)
+    assert r.max() == pytest.approx(tip_radius(g), rel=1e-9)  # la cabeza queda exacta
+    assert r.min() >= root_radius(g) * (1.0 - 1e-3)  # el fondo no se hunde más del pie
+
+
+def test_the_root_fillet_is_a_rounded_corner_not_a_sharp_one():
+    """El ángulo giratorio máximo entre tramos consecutivos baja con el redondeo."""
+    g = Gear(0.0, 0.0, 20, 1.0)
+
+    def sharpest_concave_turn(pts):
+        d = np.diff(np.vstack([pts, pts[:1]]), axis=0)
+        ang = np.arctan2(d[:, 1], d[:, 0])
+        turn = (np.diff(np.append(ang, ang[0])) + math.pi) % (2 * math.pi) - math.pi
+        return -turn.min()  # giro hacia adentro (antihorario: negativo = cóncavo)
+
+    assert sharpest_concave_turn(involute_outline(g)) < 0.6 * sharpest_concave_turn(
+        involute_outline(g, root_fillet=0.0)
+    )
+
+
+@pytest.mark.parametrize("bad", [-0.1, math.nan, 0.3])
+def test_the_root_fillet_is_validated(bad):
+    with pytest.raises(ValueError):
+        involute_outline(Gear(0.0, 0.0, 20, 1.0), root_fillet=bad)
