@@ -123,6 +123,47 @@ def _blockers(problem, placed, spec, z_lo: float, z_hi: float, radius: float) ->
     return out
 
 
+def fabrication_kwargs(
+    scale: float,
+    *,
+    pin_diameter_mm: float = 3.0,
+    thickness_mm: float = 3.0,
+    clearance_mm: float = 0.3,
+    min_wall_mm: float = 1.2,
+    extra_wall_mm: float = 0.3,
+) -> dict[str, float]:
+    """Anchos y espesores de fabricación, en unidades del mundo, para ``build_layer_problem`` y
+    ``solve_rig_layers``: ``solve_rig_layers(rig, train, axes, **fabrication_kwargs(scale))``.
+
+    ``scale``: mm por unidad del mundo (el mismo de ``build_export``). El pasador y el eje miden
+    ``pin_diameter_mm``; el eslabón es lo bastante ancho para que, alrededor del agujero (pasador
+    + ``clearance_mm``), queden ``min_wall_mm`` de pared más ``extra_wall_mm`` de reserva; todas
+    las piezas tienen ``thickness_mm`` de espesor. Con los defaults del solver (pasador de 1,6 mm
+    de radio a 20 mm por unidad y espesores de 20 mm) la pieza sale muy gruesa y el agujero se
+    sale del contorno.
+
+    Ojo con las siluetas del personaje: su pivote está a una distancia fija del borde (0,12
+    unidades en el bípedo), y hace falta ``pin_diameter_mm / 2 + clearance_mm + min_wall_mm`` mm
+    hasta el borde; con esos defaults el bípedo real necesita ``scale`` ≥ 25."""
+    for name, v in (
+        ("scale", scale), ("pin_diameter_mm", pin_diameter_mm), ("thickness_mm", thickness_mm),
+        ("min_wall_mm", min_wall_mm),
+    ):  # fmt: skip
+        if not (math.isfinite(v) and v > 0.0):
+            raise ValueError(f"{name} debe ser positivo")
+    if not (math.isfinite(clearance_mm) and clearance_mm >= 0.0):
+        raise ValueError("clearance_mm no puede ser negativo")
+    if not (math.isfinite(extra_wall_mm) and extra_wall_mm >= 0.0):
+        raise ValueError("extra_wall_mm no puede ser negativo")
+    pin_r = pin_diameter_mm / 2.0 / scale
+    link = 2.0 * (pin_diameter_mm / 2.0 + clearance_mm + min_wall_mm + extra_wall_mm) / scale
+    t = thickness_mm / scale
+    return {
+        "link_width": link, "pin_radius": pin_r, "axle_radius": pin_r,
+        "part_thickness": t, "link_thickness": t, "gear_thickness": t,
+    }  # fmt: skip
+
+
 def build_export(
     res: RigLayers,
     *,
