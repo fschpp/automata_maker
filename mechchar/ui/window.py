@@ -662,8 +662,24 @@ class MainWindow(Gtk.ApplicationWindow):
     def _on_input_side_changed(self, dropdown: Gtk.DropDown, _param: Any) -> None:
         sel = int(dropdown.get_selected())
         self.input_side = INPUT_SIDES[sel][1] if 0 <= sel < len(INPUT_SIDES) else None
+        if self._restoring:
+            return  # lo está poniendo una foto del historial: no es un cambio nuevo
         if isinstance(self.mech, MultiRig):
             self._refresh_properties()
+            win = getattr(self, "_gear_window", None)
+            model = self._gear_model()
+            if win is not None and win.get_visible() and model is not None:
+                win._replace(model)  # la ventana abierta pasa a los ejes con la entrada nueva
+                win.fit_view()
+        self._commit()
+
+    def _set_input_side(self, side: str | None) -> None:
+        """Pone ``side`` en el selector (sin registrar un cambio) y en ``self.input_side``."""
+        for k, (_text, value) in enumerate(INPUT_SIDES):
+            if value == side:
+                self.input_dropdown.set_selected(k)
+                break
+        self.input_side = side
 
     def _on_scene_changed(self, dropdown: Gtk.DropDown, _param: Any) -> None:
         if self.runner.busy or self._restoring:
@@ -751,6 +767,7 @@ class MainWindow(Gtk.ApplicationWindow):
             attach,
             marker,
             self.part_overrides if self.leg_families else (),
+            self.input_side,
         )
 
     def _commit(self, key: str | None = None) -> None:
@@ -819,6 +836,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self.box_editor.box = None if b is None else GearBox(*b)
             self.box = self.box_editor.box
             self.box_clear.set_sensitive(self.box is not None)
+            self._set_input_side(state.input_side)
             if state.fit is None:
                 self.status.set_text("Estado restaurado.")
                 self._request_suggestions()

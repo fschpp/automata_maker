@@ -1,5 +1,6 @@
 import json
 import math
+from dataclasses import replace
 
 import pytest
 
@@ -166,3 +167,16 @@ def test_history_works_with_project_states():
     assert h.commit(moved)
     assert h.undo() == ProjectState(0, SPLINE)
     assert h.redo() == moved
+
+
+def test_input_side_roundtrips_and_old_projects_default_to_the_right():
+    base = ProjectState(0, ((0.0, 0.0), (1.0, 0.0), (0.0, 1.0)))
+    assert base.input_side == "right"
+    for side in ("right", "left", None):
+        st = replace(base, input_side=side)
+        assert ProjectState.from_dict(st.to_dict()).input_side == side
+    old = base.to_dict()
+    del old["input_side"]  # proyecto anterior a este campo
+    assert ProjectState.from_dict(old).input_side == "right"
+    with pytest.raises(ValueError):
+        replace(base, input_side="up")
