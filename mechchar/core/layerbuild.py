@@ -41,7 +41,7 @@ from shapely.ops import unary_union
 
 from mechchar.core.assembly import FixedState, PointOnLine, world_point
 from mechchar.core.assembly import Pin as PinConstraint
-from mechchar.core.gearlink import RigAxes
+from mechchar.core.gearlink import RigAxes, rig_axes
 from mechchar.core.gearnet import GearTrain, representatives
 from mechchar.core.gearshape import PROFILES, gear_rotations, outline
 from mechchar.core.layers import Body, Pin
@@ -236,6 +236,28 @@ def build_layer_problem(
     return LayerProblem(tuple(bodies), tuple(pins), tuple(meshes), n_steps, tuple(axle_specs))
 
 
+def free_input_point(
+    rig: MultiRig, *, side: str = "right", margin: float = 1.5, n_steps: int = 12, **build_kwargs
+) -> tuple[float, float]:
+    """Punto (x, y) fuera de todo lo que barren el personaje y los mecanismos en un ciclo, para
+    poner ahí un eje de entrada propio (``gearlink.plan_rig_train(input_at=...)``).
+
+    Queda a ``margin`` (unidades del mundo) del borde ``side`` (``"right"`` o ``"left"``) de lo que
+    barren las piezas, a la altura media de los ejes de los mecanismos. El radio del engranaje
+    de entrada sale del módulo de la red: si el eje queda muy pegado, el solver de capas lo
+    informa (no hay lado libre) y conviene subir ``margin``. ``build_kwargs`` son los de
+    ``build_layer_problem`` (``link_width``…)."""
+    if side not in ("right", "left"):
+        raise ValueError("side debe ser 'right' o 'left'")
+    if not (math.isfinite(margin) and margin >= 0.0):
+        raise ValueError("margin no puede ser negativo")
+    problem = build_layer_problem(rig, n_steps=n_steps, **build_kwargs)
+    pts = np.vstack([np.asarray(sh, dtype=float) for b in problem.bodies for sh in b.shapes])
+    ys = [a.y for a in rig_axes(rig).axes]
+    x = float(pts[:, 0].max() + margin if side == "right" else pts[:, 0].min() - margin)
+    return x, float(np.mean(ys))
+
+
 def z_order(rig: MultiRig, tol: float = 1e-6) -> tuple[tuple[str, str], ...]:
     """Pares ``(abajo, arriba)`` de piezas del personaje en planos ``z`` consecutivos.
 
@@ -308,7 +330,7 @@ def _add_gear_train(
         ax = train.axes[i]
         pin_index = None
         is_input = i == rep[train.root]
-        if len(members) >= 2:
+        if len(members) >= 2 or is_input:  # el de entrada siempre: el solver le deja un lado libre
             pin_index = len(pins)
             pins.append(  # el eje de entrada sobresale por un extremo: ese lado queda libre
                 Pin(members, np.array([[ax.x, ax.y]] * n_steps), axle_radius, open_end=is_input)

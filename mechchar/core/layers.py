@@ -72,10 +72,11 @@ class Pin:
     members: tuple[str, ...]
     path: np.ndarray
     radius: float = 0.1
-    open_end: bool = False  # sobresale por un extremo: ese lado tiene que quedar libre
+    # sobresale por un extremo: ese lado tiene que quedar libre (puede llevar una sola pieza)
+    open_end: bool = False
 
     def __post_init__(self) -> None:
-        if len(set(self.members)) < 2:
+        if len(set(self.members)) < (1 if self.open_end else 2):
             raise ValueError("un pasador une al menos dos piezas distintas")
         if not (math.isfinite(self.radius) and self.radius > 0.0):
             raise ValueError("el radio del pasador debe ser positivo")

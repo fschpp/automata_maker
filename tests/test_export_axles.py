@@ -101,7 +101,10 @@ def test_a_single_mechanism_has_an_input_axle_that_carries_only_its_crank():
     assert train.connections == ()
     res = solve_rig_layers(rig, train, axes, n_steps=8, **PRINTABLE)
     (a,) = res.problem.axles
-    assert (a.name, a.members, a.input, a.pin) == ("m0", ("m0:crank",), True, None)
+    assert (a.name, a.members, a.input) == ("m0", ("m0:crank",), True)
+    # el de entrada es siempre un pasador del solver (aunque lleve una sola pieza): así se le
+    # deja un lado libre
+    assert a.pin is not None and res.problem.pins[a.pin].open_end
 
 
 def test_mechanisms_on_the_same_point_share_one_axle_with_both_cranks():
@@ -410,3 +413,74 @@ def test_the_biped_input_axle_cannot_be_free_and_the_plan_says_why(leg_mechanism
     raw = solve_rig_layers(rig, train, axes, free_input_axle=False, **kw)
     assert raw.ok and raw.notes == ()
     assert raw.plan.n_layers == res.plan.n_layers
+
+
+# --- eje de entrada propio, fuera de lo que barren las piezas ----------------------------------
+
+
+KW = {"link_width": 0.3, "pin_radius": 0.08, "axle_radius": 0.08}
+
+
+@pytest.fixture(scope="module")
+def biped_rig(leg_mechanism):  # noqa: F811
+    return MultiRig(biped_character(), make_specs(leg_mechanism))
+
+
+def test_input_at_adds_its_own_axis_as_the_root_and_joins_the_mechanisms(biped_rig):
+    from mechchar.core.layerbuild import free_input_point
+
+    at = free_input_point(biped_rig, **KW)
+    train, axes = plan_rig_train(biped_rig, input_at=at)
+    assert len(axes.axes) == 3 and axes.root == 2
+    assert (axes.axes[-1].name, axes.axes[-1].x, axes.axes[-1].y) == ("entrada", *at)
+    assert train.problems == () and len(train.connections) == 1  # las piernas siguen compartiendo
+    (c,) = train.connections
+    assert {c.a, c.b} == {2, 0}  # de la entrada al eje de las piernas
+
+
+def test_the_own_input_axle_is_the_input_and_the_leg_axle_is_not(biped_rig):
+    from mechchar.core.layerbuild import free_input_point
+
+    train, axes = plan_rig_train(biped_rig, input_at=free_input_point(biped_rig, **KW))
+    problem = build_layer_problem(biped_rig, train, axes, **KW)
+    inputs = [a for a in problem.axles if a.input]
+    assert [a.name for a in inputs] == ["entrada"]
+    assert len(inputs[0].members) == 1  # solo el engranaje de la red
+    open_pins = [p for p in problem.pins if p.open_end]
+    assert len(open_pins) == 1 and open_pins[0].members == inputs[0].members
+
+
+@pytest.mark.parametrize("side", ["right", "left"])
+def test_the_biped_exports_with_a_free_input_axle_and_nothing_to_fall_back_on(biped_rig, side):
+    from mechchar.core.layerbuild import free_input_point
+
+    at = free_input_point(biped_rig, side=side, **KW)
+    train, axes = plan_rig_train(biped_rig, input_at=at)
+    res = solve_rig_layers(biped_rig, train, axes, n_steps=12, **KW)
+    assert res.ok and res.notes == () and res.used_part_z
+    exp = build_export(res, scale=20.0)
+    assert not [p for p in exp.problems if "eje de entrada" in p]
+    (entry,) = (a for a in exp.manifest["axles"] if a["input"])
+    assert entry["name"] == "entrada" and entry["side"] in ("top", "bottom")
+
+
+def test_free_input_point_is_outside_everything_that_sweeps(biped_rig):
+    from mechchar.core.layerbuild import free_input_point
+
+    problem = build_layer_problem(biped_rig, n_steps=12, **KW)
+    xs = np.concatenate([np.asarray(s)[:, 0] for b in problem.bodies for s in b.shapes])
+    right = free_input_point(biped_rig, side="right", margin=2.0, **KW)
+    left = free_input_point(biped_rig, side="left", margin=2.0, **KW)
+    assert right[0] == pytest.approx(xs.max() + 2.0) and left[0] == pytest.approx(xs.min() - 2.0)
+    assert right[1] == pytest.approx(left[1])  # a la altura de los ejes
+
+
+def test_input_at_and_free_input_point_validate(biped_rig):
+    from mechchar.core.layerbuild import free_input_point
+
+    with pytest.raises(ValueError, match="finito"):
+        plan_rig_train(biped_rig, input_at=(float("nan"), 0.0))
+    with pytest.raises(ValueError, match="side"):
+        free_input_point(biped_rig, side="up")
+    with pytest.raises(ValueError, match="margin"):
+        free_input_point(biped_rig, margin=-1.0)

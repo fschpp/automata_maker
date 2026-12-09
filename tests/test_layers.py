@@ -443,3 +443,19 @@ def test_the_open_side_can_be_the_bottom_when_the_top_is_taken():
     assert plan.ok
     ls = plan.layers
     assert ls["a"] == 3 and ls["b"] > max(ls["m1"], ls["m2"])  # sale por abajo: todo va encima
+
+
+def test_a_single_piece_pin_is_only_allowed_as_an_open_end_axle():
+    path = np.zeros((STEPS, 2))
+    with pytest.raises(ValueError, match="al menos dos"):
+        Pin(("a",), path)
+    assert Pin(("a",), path, open_end=True).members == ("a",)
+
+
+def test_an_open_end_axle_of_one_piece_keeps_the_crossing_pieces_on_one_side():
+    bodies = [still("g", -3, 0, 0.3), still("a", 0, 0, 0.5), still("b", 0.2, 0, 0.5)]
+    pin = Pin(("g",), np.zeros((STEPS, 2)), 0.1, open_end=True)
+    plan = assign_layers(bodies, [pin])
+    ls = plan.layers
+    assert plan.ok and (max(ls["a"], ls["b"]) < ls["g"] or min(ls["a"], ls["b"]) > ls["g"])
+    assert ls["a"] != ls["b"]

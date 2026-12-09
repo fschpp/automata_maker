@@ -90,15 +90,25 @@ def plan_rig_train(
     rig: MultiRig,
     root: int = 0,
     state: np.ndarray | None = None,
+    input_at: tuple[float, float] | None = None,
     **kwargs: object,
 ) -> tuple[GearTrain, RigAxes]:
     """Red de engranajes que une los ejes de ``rig`` al eje del mecanismo ``root``.
 
+    ``input_at`` (x, y): en vez de usar el eje de ``root`` como entrada, agrega un eje propio ahí
+    (``RigAxes.axes[-1]``, ``root`` = su índice) que se une a la red; ``root`` solo fija el
+    sentido de giro de referencia. Sirve para sacar el eje de entrada de donde pasan las piezas.
     ``kwargs`` pasa a ``gearnet.plan_train`` (``module``, ``intermediates``, ``layer_pitch``);
     ``intermediates`` se indexa por mecanismo (el primero de cada grupo de ejes coincidentes).
     Con un solo eje distinto no hay nada que conectar: el tren queda sin conexiones."""
     ra = rig_axes(rig, state, root)
-    train = plan_train(list(ra.axes), root, **kwargs)  # type: ignore[arg-type]
+    if input_at is not None:
+        x, y = float(input_at[0]), float(input_at[1])
+        if not (math.isfinite(x) and math.isfinite(y)):
+            raise ValueError("input_at tiene que ser un punto finito")
+        # eje propio: gira como el mecanismo ``root`` y es el último (índice len(subs))
+        ra = RigAxes((*ra.axes, Axis("entrada", x, y, True)), len(ra.axes))
+    train = plan_train(list(ra.axes), ra.root, **kwargs)  # type: ignore[arg-type]
     return train, ra
 
 
