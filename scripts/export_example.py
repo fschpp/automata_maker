@@ -2,7 +2,8 @@
 
     python scripts/export_example.py [carpeta] [mm_por_unidad]
 
-Escribe ``piezas/``, ``pasadores/``, ``ensamblado.stl`` y ``manifiesto.json`` y muestra los
+Escribe ``piezas/``, ``pasadores/``, ``ensamblado.stl`` y ``manifiesto.json``, y además las
+placas de impresión (``placas/`` y ``placas.json``, cama de 256 × 256 mm), y muestra los
 problemas de fabricación que encuentre. No necesita GTK; sí ``trimesh`` (extra ``export``).
 """
 
@@ -12,6 +13,7 @@ import sys
 
 from mechchar.core.gearlink import plan_rig_train
 from mechchar.core.layerplan import solve_rig_layers
+from mechchar.export.plate import build_plates, write_plates
 from mechchar.export.stl import build_export, write_export
 from scripts.preview_layers import example_rig  # noqa: E402
 
@@ -31,6 +33,11 @@ def main() -> None:
     print(f"{res.plan.n_layers} capas, {len(exp.pieces)} piezas, {len(exp.pins)} pasadores")
     print(f"{len(paths)} archivos en {out}/")
     for p in exp.problems:
+        print("  aviso:", p)
+    plates = build_plates(exp)
+    write_plates(plates, out)
+    print(f"{len(plates.plates)} placas en {out}/placas/")
+    for p in plates.problems:
         print("  aviso:", p)
 
 
