@@ -164,3 +164,33 @@ def test_the_hex_end_is_validated(printable):
     with pytest.raises(ValueError):
         build_export(printable, scale=SCALE, input_end="hex", input_length_mm=5.0,
                      input_end_mm=10.0)
+
+
+# --- ángulo de montaje de las manivelas --------------------------------------------------------
+
+
+def test_the_manifest_has_the_crank_mount_angles_when_the_rig_is_given(biped_rig, printable):  # noqa: F811
+    assert build_export(printable, scale=SCALE).manifest["assembly"] is None
+    rig = biped_rig
+    exp = build_export(printable, scale=SCALE, rig=rig)
+    mechs = exp.manifest["assembly"]["mechanisms"]
+    assert [m["mechanism"] for m in mechs] == [sub.name for sub in rig.subs]
+    for m, sub in zip(mechs, rig.subs, strict=True):
+        assert 0.0 <= m["crank_angle_deg"] < 360.0
+        assert m["crank_angle_deg"] == pytest.approx(math.degrees(sub.drive.offset) % 360.0)
+        assert m["direction"] in ("ccw", "cw") and m["turns_per_input_turn"] > 0.0
+
+
+def test_a_phase_shift_turns_the_mount_angle_by_that_fraction_of_a_turn(biped_rig):  # noqa: F811
+    from mechchar.export.stl import mount_angles
+
+    rig = biped_rig
+    before = mount_angles(rig)[0]
+    rig.set_phase(0, 0.25, rig.state0)
+    try:
+        after = mount_angles(rig)[0]
+    finally:
+        rig.set_phase(0, 0.0, rig.state0)
+    sign = 1.0 if before["direction"] == "ccw" else -1.0
+    turn = (after["crank_angle_deg"] - before["crank_angle_deg"]) % 360.0
+    assert turn == pytest.approx((sign * 90.0 * before["turns_per_input_turn"]) % 360.0)

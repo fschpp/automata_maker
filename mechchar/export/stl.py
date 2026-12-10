@@ -192,6 +192,32 @@ def fabrication_kwargs(
     }  # fmt: skip
 
 
+def mount_angles(rig: Any) -> list[dict[str, Any]]:
+    """Ángulo de montaje de la manivela de cada mecanismo de ``rig`` (``MultiRig``).
+
+    Todos los mecanismos giran con la fase global ``t`` del único motor, así que el desfase de cada
+    uno es el ángulo con que su manivela se monta sobre el eje: la manivela del mecanismo ``k`` está
+    en ``crank_angle_deg`` (de 0 a 360, antihorario desde el eje x del plano de montaje) cuando el
+    eje de entrada está en su posición de referencia (``t`` = 0). ``direction`` es el sentido en
+    que la manivela debe girar y ``turns_per_input_turn`` cuántas vueltas da por cada una del
+    eje de entrada. Es una propuesta a validar con una impresión: el eje gira suelto en sus
+    piezas, y fijar la manivela a ese ángulo necesita una chaveta o un ajuste a presión que el
+    exportador todavía no genera."""
+    out = []
+    for sub in rig.subs:
+        drive = sub.drive
+        out.append(
+            {
+                "mechanism": sub.name,
+                "crank_angle_deg": math.degrees(drive.offset) % 360.0,
+                "direction": "ccw" if drive.ratio >= 0.0 else "cw",
+                "turns_per_input_turn": abs(drive.ratio),
+                "phase_cycles": sub.phase,
+            }
+        )
+    return out
+
+
 def _axle_mesh(spec, lo: float, hi: float, side: str | None, end: str, end_len: float):
     """Malla del eje ``spec`` entre ``lo`` y ``hi`` (mundo). El eje de entrada con ``end`` =
     ``"hex"`` termina, del lado ``side``, en un prisma hexagonal de ``end_len`` de largo."""
@@ -230,6 +256,7 @@ def build_export(
     layer_height_mm: float = 0.0,
     single_piece: bool = False,
     single_gap_mm: float | None = None,
+    rig: Any = None,
 ) -> ExportSet:
     """Mallas de las piezas, los pasadores, los ejes y el ensamblado del resultado de capas.
 
@@ -253,7 +280,10 @@ def build_export(
     en una sola malla para imprimirlo armado: las capas quedan separadas ``single_gap_mm`` (por
     defecto la holgura) y cada pieza gira suelta sobre su pasador o eje con el juego del agujero.
     La capa de arriba se imprime en el aire sobre esa luz: conviene imprimir con soportes o
-    puentes. Es una impresión «en el lugar» y no hay chavetas: las piezas giran sobre el eje."""
+    puentes. Es una impresión «en el lugar» y no hay chavetas: las piezas giran sobre el eje.
+
+    ``rig``: el ``MultiRig`` del que salió el resultado. Con él el manifiesto trae ``assembly``, el
+    ángulo de montaje de la manivela de cada mecanismo (``mount_angles``)."""
     for name, v in (
         ("scale", scale), ("min_wall_mm", min_wall_mm), ("pin_extra_mm", pin_extra_mm),
         ("input_length_mm", input_length_mm), ("input_end_mm", input_end_mm),
@@ -479,6 +509,7 @@ def build_export(
         "pins": manifest_pins,
         "axles": manifest_axles,
         "single_piece": manifest_single,
+        "assembly": {"mechanisms": mount_angles(rig)} if rig is not None else None,
         "problems": problems,
     }  # fmt: skip
     return ExportSet(pieces, pins, assembled, manifest, tuple(problems), axles, single)

@@ -143,6 +143,8 @@ Reglas: `ui` depende de `core`, nunca al revés. Las optimizaciones largas corre
 
 - M7 bundle 9 (cierre de lo que estaba a medias; las cinco tareas pasaron de `[/]` a hechas): (1) **redondeo del pie del diente**: `gearshape.involute_outline(..., root_fillet=0.15)` (en módulos, 0 = esquina viva, tope 0,25) redondea con un cierre morfológico unido al contorno original, así que solo suma material dentro del juego del pie y la cabeza queda exacta; los tests de evolvente que miden el pie exacto usan `root_fillet=0`. (2) **personaje con anchos de fabricación**: `export.stl.fabrication_kwargs(scale, pin_diameter_mm=3, thickness_mm=3, clearance_mm=0.3, min_wall_mm=1.2)` devuelve `link_width`, `pin_radius`, `axle_radius` y los tres espesores en unidades del mundo para `solve_rig_layers`; con eso, **el bípedo real exporta sin ningún aviso** (antes 32) a 30 mm por unidad, 9 capas y 27 mm de alto (con los defaults del solver eran 20 mm por capa). El pivote de las siluetas está a 0,12 unidades del borde, así que con pasador de 3 mm hace falta `scale` ≥ 25 (a 20 siguen los avisos). (3) **altura de capa**: `build_export(layer_height_mm=)` sube el espesor de cada capa y de cada pieza a un múltiplo (0 = como antes; conviene 0,2). (4) **una sola pieza**: `build_export(single_piece=True, single_gap_mm=)` arma `ExportSet.single` (`una_pieza.stl`): todo armado, con las capas separadas por la holgura, apoyado en la cama; es impresión en el lugar, sin chavetas (cada pieza gira suelta sobre su eje). (5) **extremo del eje de entrada**: decidido hexagonal con `build_export(input_end="hex", input_end_mm=10)`: prisma con distancia entre caras igual al diámetro del eje (agarra un mandril de taladro); por defecto sigue `"round"`. El lado libre se mide con las esquinas del hexágono. `scripts/export_example.py` usa hex y 0,2 mm, y acepta `una_pieza` como cuarto argumento. Tests nuevos en `test_export_fdm.py` y `test_involute.py`.
 
+- M7 bundle 10 (pieza de prueba y ángulos de montaje): `mechchar/export/calibration.py` arma, en milímetros y con el mismo solver de capas, un cuadrilátero de manivela y balancín (con comprobación de Grashof y de que la rama no salte) y una tira de holguras; `ExportSet.manifest["clearance_strip"]` dice qué agujero tiene cada holgura. `build_export(rig=)` agrega `assembly` con el ángulo de montaje de cada manivela (`mount_angles`). Tests en `test_export_calibration.py` y `test_export_fdm.py`.
+
 
 ### [/] In Progress
 - [x] M0 — ventana GTK, grilla, ejes, zoom con la rueda y pan arrastrando: confirmado en tu máquina (2026-10-23)
@@ -225,10 +227,10 @@ Reglas: `ui` depende de `core`, nunca al revés. Las optimizaciones largas corre
 
 **M7 — Exportación e impresión (paper §6.4)**
 - [ ] Opción de eslabones como varillas externas (filamento, varilla metálica o brochetas de bambú) en lugar de piezas impresas: exportar solo largo y diámetro, y agujeros del diámetro correcto
-- [ ] El desfase de cada mecanismo se materializa en el ángulo de montaje de sus manivelas sobre los engranajes (cada una rotada según su relación de velocidades); es una propuesta a validar con una impresión
+- [/] El desfase de cada mecanismo se materializa en el ángulo de montaje de sus manivelas sobre los engranajes (cada una rotada según su relación de velocidades); es una propuesta a validar con una impresión — **hecho el cálculo** (bundle 10): `export.stl.mount_angles(rig)` y `build_export(rig=rig)` ponen en `manifiesto.json` (`assembly.mechanisms`) el ángulo de la manivela de cada mecanismo, su sentido y las vueltas por vuelta del eje de entrada; **falta** fijar la manivela a ese ángulo en la pieza (hoy el eje gira suelto en sus piezas: hace falta una chaveta o un ajuste a presión)
 - [x] Exportar también el eje de entrada, con largo suficiente para acoplar la manivela o el motor — hecho (bundle 4): `input_length_mm` (25 mm por defecto) desde la cara de la última pieza que lleva, por el lado libre; el solver de capas ya lo deja libre cuando hay forma (bundle 5); con el bípedo real no la hay (ver «Latest Blockers / Discoveries»)
 - [ ] Caja del mecanismo como pila de placas planas con agujeros (una placa por capa), como en los prototipos del cuadrúpedo, con los ejes atravesándolas; las patas inferiores son piezas de apoyo/soporte
-- [ ] Prueba real con cuadrilátero + manivela y ajuste de holguras
+- [/] Prueba real con cuadrilátero + manivela y ajuste de holguras — **hecha la pieza de prueba** (bundle 10): `export/calibration.py` (`build_test_print`, `fourbar_test`, `clearance_strip`) y `scripts/export_test_print.py`: cuadrilátero de manivela y balancín (15 / 50 / 45 / 50 mm, 3 capas, 9 mm) con el eje de entrada hexagonal, más una tira con 5 agujeros de holgura 0,1–0,5 mm y un pasador de prueba, en una sola cama; **falta imprimirlo** y volcar la holgura elegida
 
 **M8 — Soportes y pulido (paper §6.3)**
 - [ ] Voxelizar el volumen barrido (numpy) y marcar vóxeles libres
@@ -277,6 +279,8 @@ Personaje 2D → dibujar 1–3 curvas → mecanismo optimizado por curva → un 
 Fuera del MVP: entrenamiento de la métrica, engranajes no circulares, movimiento 3D.
 
 ## Latest Blockers / Discoveries
+
+- M7, lo que queda: **varillas externas** y **caja de placas** no se empezaron porque dependen de decisiones de diseño (cómo se une una varilla a un pasador; si la caja son placas separadoras o paredes); el ángulo de montaje necesita una chaveta o un ajuste a presión para que la manivela quede fija sobre el eje.
 
 - Cierre de M7 (bundle 9): (a) **sin probar en una impresora**: el extremo hexagonal en un mandril real, el juego de 0,3 mm en la impresión en el lugar (la capa de arriba se imprime en el aire sobre la luz: hacen falta soportes o puentes) y el redondeo del pie con engranajes impresos; (b) la ventana no expone `fabrication_kwargs`, `layer_height_mm`, `single_piece` ni `input_end`: son parámetros de `build_export` y del script de ejemplo; (c) el aviso de arriba sobre «el eje de entrada del bípedo real no tiene lado libre» quedó resuelto por `input_at` (bundle 6).
 
