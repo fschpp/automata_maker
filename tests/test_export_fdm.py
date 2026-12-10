@@ -2,6 +2,7 @@
 
 import math
 
+import numpy as np
 import pytest
 
 pytest.importorskip("ortools")
@@ -194,3 +195,107 @@ def test_a_phase_shift_turns_the_mount_angle_by_that_fraction_of_a_turn(biped_ri
     sign = 1.0 if before["direction"] == "ccw" else -1.0
     turn = (after["crank_angle_deg"] - before["crank_angle_deg"]) % 360.0
     assert turn == pytest.approx((sign * 90.0 * before["turns_per_input_turn"]) % 360.0)
+
+
+# --- eslabones como varillas externas ----------------------------------------------------------
+
+ROD = 2.0
+ROD_SCALE = 36.0  # el pasador más grueso que pide la varilla exige más escala al bípedo
+
+
+@pytest.fixture(scope="module")
+def rodded(biped_rig):  # noqa: F811
+    pytest.importorskip("manifold3d")  # los agujeros ciegos son una resta booleana
+    train, axes = plan_input_train(biped_rig, "right")
+    kw = fabrication_kwargs(ROD_SCALE, rod_diameter_mm=ROD)
+    res = solve_rig_layers(biped_rig, train, axes, n_steps=12, **kw)
+    assert res.ok
+    return res, build_export(res, scale=ROD_SCALE, rod_diameter_mm=ROD)
+
+
+def test_fabrication_kwargs_thicken_the_pin_for_a_rod_socket():
+    plain = fabrication_kwargs(30.0)
+    kw = fabrication_kwargs(30.0, rod_diameter_mm=2.0)
+    assert plain["pin_radius"] * 30.0 == pytest.approx(1.5)
+    assert kw["pin_radius"] * 30.0 == pytest.approx(2.5)  # 2 mm + 2 × (0,3 + 1,2) de paredes
+    assert kw["link_width"] > plain["link_width"]
+    with pytest.raises(ValueError):
+        fabrication_kwargs(30.0, thickness_mm=1.5, rod_diameter_mm=2.0)  # la varilla no entra
+    with pytest.raises(ValueError):
+        fabrication_kwargs(30.0, rod_diameter_mm=-1.0)
+
+
+def test_the_cranks_become_rods_and_the_rest_stay_printed(rodded):
+    res, exp = rodded
+    assert exp.ok and exp.problems == ()
+    names = {r["name"] for r in exp.manifest["rods"]}
+    assert names == {"l_leg:crank", "r_leg:crank"}
+    assert not names & {p["name"] for p in exp.manifest["pieces"]}  # ya no se imprimen
+    assert not names & set(exp.pieces)
+    skipped = {s["name"]: s["reason"] for s in exp.manifest["rods_skipped"]}
+    assert set(skipped) == {"l_leg:rocker", "r_leg:rocker"}
+    assert all("pared" in why for why in skipped.values())  # el balancín va a la pared (M8)
+
+
+def test_a_rod_runs_axis_to_axis_at_its_layer_and_is_in_the_assembly(rodded):
+    res, exp = rodded
+    for rod in exp.manifest["rods"]:
+        mesh = exp.rods[rod["name"]]
+        assert rod["diameter_mm"] == ROD and mesh.is_watertight
+        a, b = rod["from"], rod["to"]
+        u = np.array([b["x_mm"] - a["x_mm"], b["y_mm"] - a["y_mm"]])
+        u /= np.hypot(*u)
+        along = mesh.vertices[:, :2] @ u
+        assert along.max() - along.min() == pytest.approx(rod["length_mm"], abs=1e-6)
+        assert rod["length_mm"] == pytest.approx(
+            math.hypot(a["x_mm"] - b["x_mm"], a["y_mm"] - b["y_mm"])
+        )
+        layer = next(p for p in res.bodies if p.name == rod["name"])
+        z0 = res.layer_z[layer.layer] * ROD_SCALE
+        assert z0 < rod["z_mm"] < z0 + res.thickness[layer.layer] * ROD_SCALE
+    assert exp.assembled.volume > 0.0
+
+
+def test_the_pin_and_the_axle_get_a_blind_socket_toward_the_rod(rodded):
+    _res, exp = rodded
+    (axle,) = (a for a in exp.manifest["axles"] if a["sockets"])
+    pin = next(p for p in exp.manifest["pins"] if p["sockets"])
+    assert len(axle["sockets"]) == 2  # las dos manivelas, en capas distintas
+    assert axle["sockets"][0]["z_mm"] != axle["sockets"][1]["z_mm"]
+    sk = pin["sockets"][0]
+    assert sk["hole_diameter_mm"] == pytest.approx(ROD + 2 * 0.3)
+    assert sk["depth_mm"] == pytest.approx(pin["radius_mm"])
+    # la varilla mira del pasador al eje y del eje al pasador: sentidos opuestos
+    rod = next(r for r in exp.manifest["rods"] if r["name"] == sk["rod"])
+    other = next(s for s in axle["sockets"] if s["rod"] == sk["rod"])
+    assert (sk["angle_deg"] - other["angle_deg"]) % 360.0 == pytest.approx(180.0)
+    # el agujero quita material, y la malla sigue cerrada
+    mesh = exp.pins[pin["file"].split("/")[1].removesuffix(".stl")]
+    full = math.pi * pin["radius_mm"] ** 2 * pin["length_mm"]
+    hole = math.pi * (sk["hole_diameter_mm"] / 2) ** 2 * pin["radius_mm"]
+    assert mesh.is_watertight and mesh.volume < full
+    assert full - mesh.volume == pytest.approx(hole, rel=0.35)
+    assert rod["z_mm"] == pytest.approx(sk["z_mm"])
+
+
+def test_rods_need_pins_thick_enough_for_the_socket(printable):
+    exp = build_export(printable, scale=SCALE, rod_diameter_mm=ROD)  # pasador de 3 mm: no alcanza
+    assert exp.manifest["rods"] == [] and len(exp.pieces) == len(printable.problem.bodies)
+    reasons = {s["name"]: s["reason"] for s in exp.manifest["rods_skipped"]}
+    assert "fino" in reasons["l_leg:crank"] and "pared" in reasons["l_leg:rocker"]
+
+
+def test_rods_go_into_the_single_piece_too(rodded):
+    res, _exp = rodded
+    plain = build_export(res, scale=ROD_SCALE, rod_diameter_mm=ROD, single_piece=True)
+    assert plain.single is not None and plain.single.volume > 0.0
+    base = build_export(res, scale=ROD_SCALE, rod_diameter_mm=ROD)
+    rods_vol = sum(m.volume for m in base.rods.values())
+    assert plain.single.volume > rods_vol  # las varillas están dentro
+
+
+def test_no_rods_by_default_and_a_negative_diameter_is_rejected(printable):
+    exp = build_export(printable, scale=SCALE)
+    assert exp.manifest["rods"] == [] and exp.rods == {} and exp.manifest["rods_skipped"] == []
+    with pytest.raises(ValueError):
+        build_export(printable, scale=SCALE, rod_diameter_mm=-1.0)

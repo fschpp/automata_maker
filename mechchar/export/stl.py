@@ -58,6 +58,9 @@ class ExportSet:
     problems: tuple[str, ...] = field(default=())
     axles: dict[str, Any] = field(default_factory=dict)  # idem, en su posición de ensamblado
     single: Any = None  # trimesh.Trimesh de «una sola pieza» (``single_piece=True``) o None
+    rods: dict[str, Any] = field(
+        default_factory=dict
+    )  # varillas (``rod_diameter_mm`` > 0), en su sitio
 
     @property
     def ok(self) -> bool:
@@ -159,6 +162,7 @@ def fabrication_kwargs(
     clearance_mm: float = 0.3,
     min_wall_mm: float = 1.2,
     extra_wall_mm: float = 0.3,
+    rod_diameter_mm: float = 0.0,
 ) -> dict[str, float]:
     """Anchos y espesores de fabricación, en unidades del mundo, para ``build_layer_problem`` y
     ``solve_rig_layers``: ``solve_rig_layers(rig, train, axes, **fabrication_kwargs(scale))``.
@@ -172,7 +176,11 @@ def fabrication_kwargs(
 
     Ojo con las siluetas del personaje: su pivote está a una distancia fija del borde (0,12
     unidades en el bípedo), y hace falta ``pin_diameter_mm / 2 + clearance_mm + min_wall_mm`` mm
-    hasta el borde; con esos defaults el bípedo real necesita ``scale`` ≥ 25."""
+    hasta el borde; con esos defaults el bípedo real necesita ``scale`` ≥ 25.
+
+    ``rod_diameter_mm`` > 0 (eslabones como varillas, ``build_export(rod_diameter_mm=)``): el
+    pasador se engrosa lo necesario para el agujero ciego de la varilla (varilla + 2 × (holgura +
+    pared)) y el espesor tiene que ser al menos el de la varilla."""
     for name, v in (
         ("scale", scale), ("pin_diameter_mm", pin_diameter_mm), ("thickness_mm", thickness_mm),
         ("min_wall_mm", min_wall_mm),
@@ -183,6 +191,12 @@ def fabrication_kwargs(
         raise ValueError("clearance_mm no puede ser negativo")
     if not (math.isfinite(extra_wall_mm) and extra_wall_mm >= 0.0):
         raise ValueError("extra_wall_mm no puede ser negativo")
+    if not (math.isfinite(rod_diameter_mm) and rod_diameter_mm >= 0.0):
+        raise ValueError("rod_diameter_mm no puede ser negativo")
+    if rod_diameter_mm > 0.0:
+        if thickness_mm < rod_diameter_mm:
+            raise ValueError("thickness_mm tiene que ser al menos el diámetro de la varilla")
+        pin_diameter_mm = max(pin_diameter_mm, rod_diameter_mm + 2.0 * (clearance_mm + min_wall_mm))
     pin_r = pin_diameter_mm / 2.0 / scale
     link = 2.0 * (pin_diameter_mm / 2.0 + clearance_mm + min_wall_mm + extra_wall_mm) / scale
     t = thickness_mm / scale
@@ -218,6 +232,138 @@ def mount_angles(rig: Any) -> list[dict[str, Any]]:
     return out
 
 
+@dataclass(frozen=True)
+class _Socket:
+    """Agujero ciego donde entra la punta de una varilla, en un pasador o en un eje."""
+
+    rod: str
+    body: str  # el eslabón que reemplaza la varilla: de él sale la altura (z)
+    ux: float  # hacia dónde mira la varilla desde el centro del pasador (mundo)
+    uy: float
+
+
+@dataclass(frozen=True)
+class _Rod:
+    name: str
+    p0: tuple[float, float]
+    p1: tuple[float, float]
+    ends: tuple[tuple[str, Any], tuple[str, Any]]  # ("pin", índice) o ("axle", nombre)
+
+
+def _choose_rods(problem, placed, axle_of_pin, geometry):
+    """Eslabones rectos que pueden ser varillas, y por qué no pueden los demás.
+
+    Una varilla se mete en un agujero ciego (de la mitad del pasador, hacia ella) en cada
+    extremo, así que el pasador gira con la varilla: en un pasador entra a lo sumo una (el otro
+    eslabón gira suelto en su agujero), y en un eje pueden entrar varias en capas distintas.
+    ``geometry`` = (radio de la varilla + holgura, pared mínima, {eslabón: espesor}), en mundo.
+    Devuelve (varillas elegidas, {destino: sockets}, [(nombre, motivo)])."""
+    hole_r, wall, thick = geometry
+    tol = 1e-6
+    targets: dict[tuple[str, Any], tuple[float, float, float, tuple[str, ...]]] = {}
+    for k, pin in enumerate(problem.pins):
+        if k in axle_of_pin:
+            continue
+        x, y = (float(v) for v in pin.path[0])
+        targets[("pin", k)] = (x, y, pin.radius, tuple(pin.members))
+    for spec in problem.axles:
+        targets[("axle", spec.name)] = (spec.x, spec.y, spec.radius, tuple(spec.members))
+    chosen: list[_Rod] = []
+    sockets: dict[tuple[str, Any], list[_Socket]] = {}
+    skipped: list[tuple[str, str]] = []
+    zones: dict[Any, list[tuple[float, float]]] = {}
+    for link in problem.links:
+        ends = []
+        why = None
+        for p in (link.p0, link.p1):
+            hit = [
+                key
+                for key, (x, y, _r, members) in targets.items()
+                if link.name in members and math.hypot(x - p[0], y - p[1]) < tol
+            ]
+            if not hit:
+                why = "una articulación va a la pared: no tiene pasador donde enchufar la varilla"
+                break
+            ends.append(hit[0])
+        if why is None and ends[0] == ends[1]:
+            why = "las dos articulaciones son el mismo pasador"
+        if why is None:
+            for key in ends:
+                _x, _y, r, _m = targets[key]
+                if r < hole_r + wall - 1e-9:
+                    what = "pasador" if key[0] == "pin" else "eje"
+                    why = f"el {what} {key[1]} es muy fino para el agujero de la varilla"
+                elif key[0] == "pin" and sockets.get(key):
+                    why = f"el pasador {key[1]} ya tiene otra varilla"
+                if why:
+                    break
+        pb = placed[link.name]
+        if why is None and thick[link.name] < 2.0 * hole_r - 1e-9:
+            why = "la varilla es más gruesa que la capa del eslabón"
+        if why is None:
+            zc = pb.z0 + thick[link.name] / 2.0
+            for key in ends:
+                if key[0] == "axle" and any(
+                    zc - hole_r < b and a < zc + hole_r for a, b in zones.get(key, [])
+                ):
+                    why = f"dos varillas se pisan en el eje {key[1]}"
+        if why is not None:
+            skipped.append((link.name, why))
+            continue
+        zc = pb.z0 + thick[link.name] / 2.0
+        d = np.array(link.p1) - np.array(link.p0)
+        u = d / float(np.hypot(*d))
+        for key, direction in ((ends[0], u), (ends[1], -u)):
+            sockets.setdefault(key, []).append(
+                _Socket(link.name, link.name, float(direction[0]), float(direction[1]))
+            )
+            zones.setdefault(key, []).append((zc - hole_r, zc + hole_r))
+        chosen.append(_Rod(link.name, link.p0, link.p1, (ends[0], ends[1])))
+    return chosen, sockets, skipped
+
+
+def _unit_to(vec):
+    """Rotación que lleva el eje z de un cilindro de trimesh a la dirección ``vec``."""
+    trimesh = _trimesh()
+    return trimesh.geometry.align_vectors([0.0, 0.0, 1.0], vec)
+
+
+def _with_sockets(mesh, x_mm, y_mm, r_mm, hole_r_mm, sockets, zc_mm):
+    """``mesh`` con un agujero ciego por cada ``sockets``: cilindro de radio ``hole_r_mm`` que
+    sale del eje del pasador hacia afuera, a la altura ``zc_mm(socket)``."""
+    trimesh = _trimesh()
+    out = mesh
+    for sk in sockets:
+        length = r_mm + 1.0
+        hole = trimesh.creation.cylinder(radius=hole_r_mm, height=length, sections=CIRCLE_SEGMENTS)
+        hole.apply_transform(_unit_to([sk.ux, sk.uy, 0.0]))
+        hole.apply_translation(
+            (x_mm + sk.ux * length / 2.0, y_mm + sk.uy * length / 2.0, zc_mm(sk))
+        )
+        try:
+            out = trimesh.boolean.difference([out, hole], engine="manifold")
+        except Exception as exc:  # falta manifold3d u otro motor booleano
+            raise ValueError(
+                "las varillas necesitan un motor booleano para los agujeros: "
+                "pip install manifold3d (extra «export»)"
+            ) from exc
+    return out
+
+
+def _rod_mesh(rod: _Rod, rod_r_mm: float, zc_mm: float, scale: float):
+    """Cilindro de la varilla entre los ejes de sus dos pasadores, en milímetros."""
+    trimesh = _trimesh()
+    p0 = np.array(rod.p0) * scale
+    p1 = np.array(rod.p1) * scale
+    d = p1 - p0
+    length = float(np.hypot(*d))
+    mesh = trimesh.creation.cylinder(radius=rod_r_mm, height=length, sections=CIRCLE_SEGMENTS)
+    mesh.apply_transform(_unit_to([d[0], d[1], 0.0]))
+    mid = (p0 + p1) / 2.0
+    mesh.apply_translation((mid[0], mid[1], zc_mm))
+    return mesh
+
+
 def _axle_mesh(spec, lo: float, hi: float, side: str | None, end: str, end_len: float):
     """Malla del eje ``spec`` entre ``lo`` y ``hi`` (mundo). El eje de entrada con ``end`` =
     ``"hex"`` termina, del lado ``side``, en un prisma hexagonal de ``end_len`` de largo."""
@@ -227,8 +373,10 @@ def _axle_mesh(spec, lo: float, hi: float, side: str | None, end: str, end_len: 
     end_len = min(end_len, hi - lo)
     r_hex = _hex_circumradius(spec.radius)
     z_cut = hi - end_len if side == "top" else lo + end_len
-    round_part = _cylinder(spec.x, spec.y, spec.radius, lo, z_cut) if side == "top" else (
-        _cylinder(spec.x, spec.y, spec.radius, z_cut, hi)
+    round_part = (
+        _cylinder(spec.x, spec.y, spec.radius, lo, z_cut)
+        if side == "top"
+        else (_cylinder(spec.x, spec.y, spec.radius, z_cut, hi))
     )
     z0, z1 = (z_cut, hi) if side == "top" else (lo, z_cut)
     hexa = trimesh.creation.cylinder(radius=r_hex, height=z1 - z0, sections=6)
@@ -257,6 +405,7 @@ def build_export(
     single_piece: bool = False,
     single_gap_mm: float | None = None,
     rig: Any = None,
+    rod_diameter_mm: float = 0.0,
 ) -> ExportSet:
     """Mallas de las piezas, los pasadores, los ejes y el ensamblado del resultado de capas.
 
@@ -283,7 +432,16 @@ def build_export(
     puentes. Es una impresión «en el lugar» y no hay chavetas: las piezas giran sobre el eje.
 
     ``rig``: el ``MultiRig`` del que salió el resultado. Con él el manifiesto trae ``assembly``, el
-    ángulo de montaje de la manivela de cada mecanismo (``mount_angles``)."""
+    ángulo de montaje de la manivela de cada mecanismo (``mount_angles``).
+
+    ``rod_diameter_mm`` (0 = no hay varillas): los eslabones rectos de dos articulaciones que
+    puedan (``manifest["rods"]``; los demás, con el motivo, en ``rods_skipped``) no se imprimen:
+    pasan a ser varillas externas (filamento, varilla metálica, brocheta) de ese diámetro, tan
+    largas como la distancia entre los ejes de sus dos pasadores. En cada extremo el pasador o el
+    eje lleva un agujero ciego de la mitad hacia la varilla (radio = varilla + ``clearance_mm``)
+    a la altura de su capa, y la varilla entra hasta el eje. El pasador queda fijo a la varilla y
+    gira suelto en el otro eslabón. Hace falta que el pasador tenga ``radio`` ≥ varilla/2 +
+    holgura + pared (``fabrication_kwargs(rod_diameter_mm=)`` lo calcula), y ``manifold3d``."""
     for name, v in (
         ("scale", scale), ("min_wall_mm", min_wall_mm), ("pin_extra_mm", pin_extra_mm),
         ("input_length_mm", input_length_mm), ("input_end_mm", input_end_mm),
@@ -298,6 +456,8 @@ def build_export(
         raise ValueError(f"input_side debe ser uno de {INPUT_SIDES}")
     if input_end not in INPUT_ENDS:
         raise ValueError(f"input_end debe ser uno de {INPUT_ENDS}")
+    if not (math.isfinite(rod_diameter_mm) and rod_diameter_mm >= 0.0):
+        raise ValueError("rod_diameter_mm no puede ser negativo")
     if input_end == "hex" and input_end_mm > input_length_mm:
         raise ValueError("input_end_mm no puede ser mayor que input_length_mm")
     gap_mm = clearance_mm if single_gap_mm is None else single_gap_mm
@@ -312,6 +472,18 @@ def build_export(
     wall = min_wall_mm / scale
     layer_thick, layer_z, placed = _placement(res, scale, layer_height_mm)
     axle_of_pin = {a.pin: a for a in problem.axles if a.pin is not None}
+    rod_r = rod_diameter_mm / 2.0 / scale
+    rods: list[_Rod] = []
+    rod_sockets: dict[tuple[str, Any], list[_Socket]] = {}
+    rods_skipped: list[tuple[str, str]] = []
+    body_t_of = {
+        b.name: _snap(b.thickness * scale, layer_height_mm) / scale for b in problem.bodies
+    }
+    if rod_diameter_mm > 0.0:
+        rods, rod_sockets, rods_skipped = _choose_rods(
+            problem, placed, axle_of_pin, (rod_r + clear, wall, body_t_of)
+        )
+    rod_names = {r.name for r in rods}
     # (x, y, radio, qué es, índice del pasador o None si es el agujero de un eje sin pasador)
     holes: dict[str, list[tuple[float, float, float, str, int | None]]] = {
         b.name: [] for b in problem.bodies
@@ -334,6 +506,8 @@ def build_export(
     assembled_parts = []
     manifest_pieces = []
     for body in problem.bodies:
+        if body.name in rod_names:
+            continue  # lo reemplaza una varilla
         poly = Polygon(np.asarray(body.shapes[0], dtype=float))
         if not poly.is_valid:
             poly = poly.buffer(0)
@@ -355,7 +529,7 @@ def build_export(
         if solid.is_empty or not isinstance(solid, Polygon):
             problems.append(f"{body.name}: no queda material")
             continue
-        body_t = _snap(body.thickness * scale, layer_height_mm) / scale
+        body_t = body_t_of[body.name]
         flat = _extrude(solid, body_t)
         flat.apply_scale(scale)
         pieces[file_names[body.name]] = flat
@@ -380,6 +554,29 @@ def build_export(
         z1 = max(pl[n].z1 for n in pin.members)
         return z0 - extra, z1 + extra, z0, z1
 
+    def socket_z(sk: _Socket, pl: dict[str, PlacedBody]) -> float:
+        return pl[sk.body].z0 + body_t_of[sk.body] / 2.0
+
+    def socketed(mesh, key, x, y, r, pl):
+        sks = rod_sockets.get(key)
+        if not sks:
+            return mesh
+        return _with_sockets(
+            mesh, x * scale, y * scale, r * scale, (rod_r + clear) * scale, sks,
+            lambda sk: socket_z(sk, pl) * scale,
+        )  # fmt: skip
+
+    def socket_info(key, pl, r):
+        return [
+            {
+                "rod": sk.rod, "z_mm": socket_z(sk, pl) * scale,
+                "angle_deg": math.degrees(math.atan2(sk.uy, sk.ux)) % 360.0,
+                "diameter_mm": rod_diameter_mm, "hole_diameter_mm": 2.0 * (rod_r + clear) * scale,
+                "depth_mm": r * scale,
+            }
+            for sk in rod_sockets.get(key, [])
+        ]  # fmt: skip
+
     pins: dict[str, Any] = {}
     manifest_pins = []
     for k, pin in enumerate(problem.pins):
@@ -389,6 +586,7 @@ def build_export(
         x, y = (float(v) for v in pin.path[0])
         mesh = _cylinder(x, y, pin.radius, lo_p, hi_p)
         mesh.apply_scale(scale)
+        mesh = socketed(mesh, ("pin", k), x, y, pin.radius, placed)
         label = f"pasador_{k + 1:02d}"
         pins[label] = mesh
         assembled_parts.append(mesh)
@@ -397,15 +595,14 @@ def build_export(
                 "file": f"pasadores/{label}.stl", "members": list(pin.members),
                 "radius_mm": pin.radius * scale, "length_mm": (hi_p - lo_p) * scale,
                 "x_mm": x * scale, "y_mm": y * scale,
+                "sockets": socket_info(("pin", k), placed, pin.radius),
             }
         )  # fmt: skip
 
     axles: dict[str, Any] = {}
     manifest_axles = []
     sides: dict[str, str | None] = {}  # lado por el que sale cada eje de entrada
-    labels = _unique_names(
-        [f"eje {'entrada ' if a.input else ''}{a.name}" for a in problem.axles]
-    )
+    labels = _unique_names([f"eje {'entrada ' if a.input else ''}{a.name}" for a in problem.axles])
     length = input_length_mm / scale
     end_len = input_end_mm / scale
     for spec, label in zip(problem.axles, labels, strict=True):
@@ -437,6 +634,7 @@ def build_export(
         sides[spec.name] = side
         mesh = _axle_mesh(spec, lo, hi, side, input_end, end_len)
         mesh.apply_scale(scale)
+        mesh = socketed(mesh, ("axle", spec.name), spec.x, spec.y, spec.radius, placed)
         axles[label] = mesh
         assembled_parts.append(mesh)
         entry = {
@@ -445,6 +643,7 @@ def build_export(
             "length_mm": (hi - lo) * scale, "x_mm": spec.x * scale, "y_mm": spec.y * scale,
             "z0_mm": lo * scale, "z1_mm": hi * scale, "side": side,
             "protrusion_mm": input_length_mm if spec.input else pin_extra_mm,
+            "sockets": socket_info(("axle", spec.name), placed, spec.radius),
         }  # fmt: skip
         if spec.input:
             entry["end"] = input_end
@@ -452,6 +651,25 @@ def build_export(
                 entry["end_length_mm"] = input_end_mm
                 entry["across_flats_mm"] = 2.0 * spec.radius * scale
         manifest_axles.append(entry)
+
+    rod_meshes: dict[str, Any] = {}
+    manifest_rods = []
+    for rod in rods:
+        zc = placed[rod.name].z0 + body_t_of[rod.name] / 2.0
+        mesh = _rod_mesh(rod, rod_diameter_mm / 2.0, zc * scale, scale)
+        rod_meshes[rod.name] = mesh
+        assembled_parts.append(mesh)
+        d = np.array(rod.p1) - np.array(rod.p0)
+        manifest_rods.append(
+            {
+                "name": rod.name, "diameter_mm": rod_diameter_mm,
+                "length_mm": float(np.hypot(*d)) * scale, "z_mm": zc * scale,
+                "from": {"kind": rod.ends[0][0], "id": rod.ends[0][1],
+                         "x_mm": rod.p0[0] * scale, "y_mm": rod.p0[1] * scale},
+                "to": {"kind": rod.ends[1][0], "id": rod.ends[1][1],
+                       "x_mm": rod.p1[0] * scale, "y_mm": rod.p1[1] * scale},
+            }
+        )  # fmt: skip
 
     single = None
     manifest_single = None
@@ -469,7 +687,7 @@ def build_export(
             x, y = (float(v) for v in pin.path[0])
             m = _cylinder(x, y, pin.radius, lo_p, hi_p)
             m.apply_scale(scale)
-            parts.append(m)
+            parts.append(socketed(m, ("pin", k), x, y, pin.radius, spaced))
         for spec in problem.axles:
             z0 = min(spaced[n].z0 for n in spec.members)
             z1 = max(spaced[n].z1 for n in spec.members)
@@ -481,7 +699,10 @@ def build_export(
                 lo = z0 - length
             m = _axle_mesh(spec, lo, hi, sd, input_end, end_len)
             m.apply_scale(scale)
-            parts.append(m)
+            parts.append(socketed(m, ("axle", spec.name), spec.x, spec.y, spec.radius, spaced))
+        for rod in rods:  # las varillas van en su sitio (a la altura de la capa con la luz)
+            zc = spaced[rod.name].z0 + body_t_of[rod.name] / 2.0
+            parts.append(_rod_mesh(rod, rod_diameter_mm / 2.0, zc * scale, scale))
         single = trimesh.util.concatenate(parts) if parts else trimesh.Trimesh()
         if parts:  # apoyada en la cama: lo más bajo (la punta de un pasador o eje) en z = 0
             single.apply_translation((0.0, 0.0, -float(single.bounds[0][2])))
@@ -509,10 +730,12 @@ def build_export(
         "pins": manifest_pins,
         "axles": manifest_axles,
         "single_piece": manifest_single,
+        "rods": manifest_rods,
+        "rods_skipped": [{"name": n, "reason": why} for n, why in rods_skipped],
         "assembly": {"mechanisms": mount_angles(rig)} if rig is not None else None,
         "problems": problems,
     }  # fmt: skip
-    return ExportSet(pieces, pins, assembled, manifest, tuple(problems), axles, single)
+    return ExportSet(pieces, pins, assembled, manifest, tuple(problems), axles, single, rod_meshes)
 
 
 def write_export(exp: ExportSet, directory: str | Path) -> list[Path]:

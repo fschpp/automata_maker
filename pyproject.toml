@@ -13,8 +13,8 @@ dependencies = ["numpy", "scipy", "shapely"]
 # PyGObject necesita GTK4 del sistema (apt: python3-gi gir1.2-gtk-4.0 python3-gi-cairo)
 ui = ["PyGObject"]
 layers = ["ortools"]
-export = ["trimesh", "mapbox_earcut"]
-dev = ["pytest", "pytest-benchmark", "ruff", "mypy", "ortools", "trimesh", "mapbox_earcut"]
+export = ["trimesh", "mapbox_earcut", "manifold3d"]
+dev = ["pytest", "pytest-benchmark", "ruff", "mypy", "ortools", "trimesh", "mapbox_earcut", "manifold3d"]
 
 [project.scripts]
 mechchar = "mechchar.cli:main"

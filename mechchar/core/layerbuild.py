@@ -69,12 +69,25 @@ class AxleSpec:
 
 
 @dataclass(frozen=True)
+class LinkSpec:
+    """Un eslabón recto de dos articulaciones (una barra), que se puede reemplazar por una varilla.
+
+    ``p0`` y ``p1``: los centros de sus dos articulaciones en el primer paso (mundo).
+    """
+
+    name: str
+    p0: tuple[float, float]
+    p1: tuple[float, float]
+
+
+@dataclass(frozen=True)
 class LayerProblem:
     bodies: tuple[Body, ...]
     pins: tuple[Pin, ...]
     meshes: tuple[tuple[str, str], ...]
     n_steps: int
     axles: tuple[AxleSpec, ...] = ()
+    links: tuple[LinkSpec, ...] = ()
 
 
 def _ring(geom) -> np.ndarray:
@@ -161,6 +174,7 @@ def build_layer_problem(
 
     bodies: list[Body] = []
     body_of: dict[int, str] = {}  # componente del rig -> nombre de su pieza
+    links: list[LinkSpec] = []  # eslabones rectos de dos articulaciones
 
     for i, part in enumerate(rig.character.parts):  # piezas del personaje
         shapes = tuple(rig.character.part_polygon(s, i) for s in states)
@@ -183,6 +197,13 @@ def build_layer_problem(
             name = f"{sub.name}:{comps[comp].name}"
             bodies.append(Body(name, tuple(shapes), link_thickness))
             body_of[comp] = name
+            ends = {
+                (round(float(p[0]), KEY_DECIMALS), round(float(p[1]), KEY_DECIMALS))
+                for p in local[comp]
+            }
+            if comp not in radii and len(ends) == 2:  # una barra: la puede reemplazar una varilla
+                a, b = (world_point(states[0], comp, p) for p in sorted(ends))
+                links.append(LinkSpec(name, (float(a[0]), float(a[1])), (float(b[0]), float(b[1]))))
 
     # pasadores: se unen los que comparten el mismo punto de una misma pieza
     parent: dict[tuple[int, tuple[float, float]], tuple[int, tuple[float, float]]] = {}
@@ -233,7 +254,9 @@ def build_layer_problem(
             rig, train, axes, states, bodies, pins, meshes, body_of,
             gear_thickness, axle_radius, gear_profile, axle_specs,
         )  # fmt: skip
-    return LayerProblem(tuple(bodies), tuple(pins), tuple(meshes), n_steps, tuple(axle_specs))
+    return LayerProblem(
+        tuple(bodies), tuple(pins), tuple(meshes), n_steps, tuple(axle_specs), tuple(links)
+    )
 
 
 def free_input_point(
@@ -356,9 +379,7 @@ def _add_gear_train(
             pins.append(  # el eje de entrada sobresale por un extremo: ese lado queda libre
                 Pin(members, np.array([[ax.x, ax.y]] * n_steps), axle_radius, open_end=is_input)
             )
-        specs.append(
-            AxleSpec(ax.name, ax.x, ax.y, members, axle_radius, is_input, pin_index)
-        )
+        specs.append(AxleSpec(ax.name, ax.x, ax.y, members, axle_radius, is_input, pin_index))
     for ci, c in enumerate(train.connections):  # cada intermedio gira sobre su propio eje
         for gi, g in enumerate(c.gears[1:-1], start=1):
             specs.append(

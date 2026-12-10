@@ -89,6 +89,17 @@ def test_a_four_bar_gives_a_body_per_moving_link_and_a_pin_per_joint():
     assert all(len(b.shapes) == 12 for b in p.bodies)
 
 
+def test_the_straight_links_are_listed_with_their_two_joints_for_rods():
+    p = build_layer_problem(fake_rig([(0.0, 0.0)]), n_steps=12)
+    assert [link.name for link in p.links] == ["m0:crank", "m0:coupler", "m0:rocker"]
+    by_name = {pin.members: pin for pin in p.pins}
+    coupler = next(link for link in p.links if link.name == "m0:coupler")
+    # las dos puntas del acoplador son sus dos pasadores en el primer paso
+    ends = {tuple(round(v, 6) for v in e) for e in (coupler.p0, coupler.p1)}
+    pins = {tuple(round(float(v), 6) for v in pin.path[0]) for pin in by_name.values()}
+    assert ends == pins
+
+
 def test_every_pin_stays_inside_both_of_its_bodies_at_every_step():
     p = build_layer_problem(fake_rig([(0.0, 0.0)]), n_steps=12, link_width=0.2)
     by_name = {b.name: b for b in p.bodies}
