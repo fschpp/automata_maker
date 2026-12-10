@@ -41,11 +41,12 @@ import numpy as np
 from shapely.geometry import MultiPolygon, Point, Polygon
 from shapely.ops import unary_union
 
-from mechchar.core.layerplan import RigLayers
+from mechchar.core.layerplan import PlacedBody, RigLayers
 
 CIRCLE_SEGMENTS = 32
 SCHEMA = 2
 INPUT_SIDES = ("auto", "top", "bottom")
+INPUT_ENDS = ("round", "hex")
 
 
 @dataclass(frozen=True)
@@ -56,6 +57,7 @@ class ExportSet:
     manifest: dict
     problems: tuple[str, ...] = field(default=())
     axles: dict[str, Any] = field(default_factory=dict)  # idem, en su posición de ensamblado
+    single: Any = None  # trimesh.Trimesh de «una sola pieza» (``single_piece=True``) o None
 
     @property
     def ok(self) -> bool:
@@ -100,6 +102,32 @@ def _unique_names(names: list[str]) -> list[str]:
         seen[base] = k + 1
         out.append(base if k == 0 else f"{base}_{k + 1}")
     return out
+
+
+def _snap(value_mm: float, layer_height_mm: float) -> float:
+    """``value_mm`` redondeado hacia arriba a un múltiplo de la altura de capa (0 = no redondea)."""
+    if layer_height_mm <= 0.0:
+        return value_mm
+    return math.ceil(value_mm / layer_height_mm - 1e-6) * layer_height_mm
+
+
+def _placement(
+    res: RigLayers, scale: float, layer_height_mm: float, gap_mm: float = 0.0
+) -> tuple[list[float], list[float], dict[str, PlacedBody]]:
+    """``z`` de la cara inferior y espesor de cada capa, y la altura de cada pieza, todo en mundo.
+
+    Con ``layer_height_mm`` > 0 el espesor de cada capa (el de su pieza más gruesa) sube hasta un
+    múltiplo de la altura de capa del laminador, y ``gap_mm`` separa capas consecutivas (para
+    imprimir todo en una pieza, con las capas sin tocarse)."""
+    thick = [_snap(t * scale, layer_height_mm) / scale for t in res.thickness]
+    z = [0.0]
+    for t in thick[:-1]:
+        z.append(z[-1] + t + gap_mm / scale)
+    placed = {
+        b.name: PlacedBody(b.name, b.layer, z[b.layer], z[b.layer] + thick[b.layer])
+        for b in res.bodies
+    }
+    return thick, z, placed
 
 
 def _blockers(problem, placed, spec, z_lo: float, z_hi: float, radius: float) -> list[str]:
@@ -164,6 +192,30 @@ def fabrication_kwargs(
     }  # fmt: skip
 
 
+def _axle_mesh(spec, lo: float, hi: float, side: str | None, end: str, end_len: float):
+    """Malla del eje ``spec`` entre ``lo`` y ``hi`` (mundo). El eje de entrada con ``end`` =
+    ``"hex"`` termina, del lado ``side``, en un prisma hexagonal de ``end_len`` de largo."""
+    if not (spec.input and end == "hex" and side is not None):
+        return _cylinder(spec.x, spec.y, spec.radius, lo, hi)
+    trimesh = _trimesh()
+    end_len = min(end_len, hi - lo)
+    r_hex = _hex_circumradius(spec.radius)
+    z_cut = hi - end_len if side == "top" else lo + end_len
+    round_part = _cylinder(spec.x, spec.y, spec.radius, lo, z_cut) if side == "top" else (
+        _cylinder(spec.x, spec.y, spec.radius, z_cut, hi)
+    )
+    z0, z1 = (z_cut, hi) if side == "top" else (lo, z_cut)
+    hexa = trimesh.creation.cylinder(radius=r_hex, height=z1 - z0, sections=6)
+    hexa.apply_translation((spec.x, spec.y, (z0 + z1) / 2.0))
+    return trimesh.util.concatenate([round_part, hexa])
+
+
+def _hex_circumradius(radius: float) -> float:
+    """Radio del círculo que pasa por las esquinas del hexágono cuya distancia entre caras
+    paralelas es el diámetro del eje (el mandril agarra de cara a cara)."""
+    return radius * 2.0 / math.sqrt(3.0)
+
+
 def build_export(
     res: RigLayers,
     *,
@@ -173,6 +225,11 @@ def build_export(
     pin_extra_mm: float = 1.0,
     input_length_mm: float = 25.0,
     input_side: str = "auto",
+    input_end: str = "round",
+    input_end_mm: float = 10.0,
+    layer_height_mm: float = 0.0,
+    single_piece: bool = False,
+    single_gap_mm: float | None = None,
 ) -> ExportSet:
     """Mallas de las piezas, los pasadores, los ejes y el ensamblado del resultado de capas.
 
@@ -182,17 +239,40 @@ def build_export(
     sobresale el eje de entrada de la cara de la última pieza que lleva, para acoplar la manivela
     o el motor. ``input_side``: ``"top"``, ``"bottom"`` o ``"auto"`` (arriba si está libre, si no
     abajo); el lado tiene que estar libre de otras piezas sobre el eje, y si no lo está se informa
-    en ``problems``."""
+    en ``problems``.
+
+    ``input_end``: forma del extremo del eje de entrada, ``"round"`` (cilindro) o ``"hex"``: los
+    últimos ``input_end_mm`` son un prisma hexagonal con la distancia entre caras igual al
+    diámetro del eje, que un mandril de taladro agarra sin patinar.
+
+    ``layer_height_mm`` (0 = sin redondear): altura de capa del laminador; el espesor de cada
+    capa y de cada pieza sube hasta un múltiplo, para que el laminador no lo redondee solo y
+    cambie las holguras entre capas (conviene 0,2).
+
+    ``single_piece``: además de las piezas sueltas arma ``ExportSet.single``, todo el mecanismo
+    en una sola malla para imprimirlo armado: las capas quedan separadas ``single_gap_mm`` (por
+    defecto la holgura) y cada pieza gira suelta sobre su pasador o eje con el juego del agujero.
+    La capa de arriba se imprime en el aire sobre esa luz: conviene imprimir con soportes o
+    puentes. Es una impresión «en el lugar» y no hay chavetas: las piezas giran sobre el eje."""
     for name, v in (
         ("scale", scale), ("min_wall_mm", min_wall_mm), ("pin_extra_mm", pin_extra_mm),
-        ("input_length_mm", input_length_mm),
+        ("input_length_mm", input_length_mm), ("input_end_mm", input_end_mm),
     ):  # fmt: skip
         if not (math.isfinite(v) and v > 0.0):
             raise ValueError(f"{name} debe ser positivo")
     if not (math.isfinite(clearance_mm) and clearance_mm >= 0.0):
         raise ValueError("clearance_mm no puede ser negativo")
+    if not (math.isfinite(layer_height_mm) and layer_height_mm >= 0.0):
+        raise ValueError("layer_height_mm no puede ser negativo")
     if input_side not in INPUT_SIDES:
         raise ValueError(f"input_side debe ser uno de {INPUT_SIDES}")
+    if input_end not in INPUT_ENDS:
+        raise ValueError(f"input_end debe ser uno de {INPUT_ENDS}")
+    if input_end == "hex" and input_end_mm > input_length_mm:
+        raise ValueError("input_end_mm no puede ser mayor que input_length_mm")
+    gap_mm = clearance_mm if single_gap_mm is None else single_gap_mm
+    if not (math.isfinite(gap_mm) and gap_mm >= 0.0):
+        raise ValueError("single_gap_mm no puede ser negativo")
     if not res.ok:
         raise ValueError("el resultado de capas tiene problemas: no hay nada que exportar")
     trimesh = _trimesh()
@@ -200,7 +280,7 @@ def build_export(
     problem = res.problem
     clear = clearance_mm / scale
     wall = min_wall_mm / scale
-    placed = {b.name: b for b in res.bodies}
+    layer_thick, layer_z, placed = _placement(res, scale, layer_height_mm)
     axle_of_pin = {a.pin: a for a in problem.axles if a.pin is not None}
     # (x, y, radio, qué es, índice del pasador o None si es el agujero de un eje sin pasador)
     holes: dict[str, list[tuple[float, float, float, str, int | None]]] = {
@@ -220,6 +300,7 @@ def build_export(
     file_names = dict(zip((b.name for b in problem.bodies), _unique_names(
         [b.name for b in problem.bodies]), strict=True))  # fmt: skip
     pieces: dict[str, Any] = {}
+    flats: dict[str, Any] = {}  # por nombre de cuerpo, acostadas en z = 0
     assembled_parts = []
     manifest_pieces = []
     for body in problem.bodies:
@@ -244,9 +325,11 @@ def build_export(
         if solid.is_empty or not isinstance(solid, Polygon):
             problems.append(f"{body.name}: no queda material")
             continue
-        flat = _extrude(solid, body.thickness)
+        body_t = _snap(body.thickness * scale, layer_height_mm) / scale
+        flat = _extrude(solid, body_t)
         flat.apply_scale(scale)
         pieces[file_names[body.name]] = flat
+        flats[body.name] = flat
         pb = placed[body.name]
         up = flat.copy()
         up.apply_translation((0.0, 0.0, pb.z0 * scale))
@@ -254,22 +337,27 @@ def build_export(
         manifest_pieces.append(
             {
                 "name": body.name, "file": f"piezas/{file_names[body.name]}.stl",
-                "layer": pb.layer, "z0_mm": pb.z0 * scale, "thickness_mm": body.thickness * scale,
+                "layer": pb.layer, "z0_mm": pb.z0 * scale, "thickness_mm": body_t * scale,
                 "holes": [k for *_, k in holes[body.name] if k is not None],
                 "axles": [a.name for a in problem.axles if body.name in a.members],
             }
         )  # fmt: skip
 
+    extra = pin_extra_mm / scale
+
+    def pin_extent(pin, pl: dict[str, PlacedBody]) -> tuple[float, float, float, float]:
+        z0 = min(pl[n].z0 for n in pin.members)
+        z1 = max(pl[n].z1 for n in pin.members)
+        return z0 - extra, z1 + extra, z0, z1
+
     pins: dict[str, Any] = {}
     manifest_pins = []
-    extra = pin_extra_mm / scale
     for k, pin in enumerate(problem.pins):
         if k in axle_of_pin:  # los ejes salen aparte, con su largo y su nombre
             continue
-        zs0 = min(placed[n].z0 for n in pin.members)
-        zs1 = max(placed[n].z1 for n in pin.members)
+        lo_p, hi_p, _z0, _z1 = pin_extent(pin, placed)
         x, y = (float(v) for v in pin.path[0])
-        mesh = _cylinder(x, y, pin.radius, zs0 - extra, zs1 + extra)
+        mesh = _cylinder(x, y, pin.radius, lo_p, hi_p)
         mesh.apply_scale(scale)
         label = f"pasador_{k + 1:02d}"
         pins[label] = mesh
@@ -277,27 +365,31 @@ def build_export(
         manifest_pins.append(
             {
                 "file": f"pasadores/{label}.stl", "members": list(pin.members),
-                "radius_mm": pin.radius * scale, "length_mm": (zs1 - zs0 + 2 * extra) * scale,
+                "radius_mm": pin.radius * scale, "length_mm": (hi_p - lo_p) * scale,
                 "x_mm": x * scale, "y_mm": y * scale,
             }
         )  # fmt: skip
 
     axles: dict[str, Any] = {}
     manifest_axles = []
+    sides: dict[str, str | None] = {}  # lado por el que sale cada eje de entrada
     labels = _unique_names(
         [f"eje {'entrada ' if a.input else ''}{a.name}" for a in problem.axles]
     )
     length = input_length_mm / scale
+    end_len = input_end_mm / scale
     for spec, label in zip(problem.axles, labels, strict=True):
         z0 = min(placed[n].z0 for n in spec.members)
         z1 = max(placed[n].z1 for n in spec.members)
         lo, hi = z0 - extra, z1 + extra
         side = None
         if spec.input:
+            # el prisma hexagonal es más ancho que el eje: el lado libre se mide con él
+            reach = _hex_circumradius(spec.radius) if input_end == "hex" else spec.radius
             tried: dict[str, list[str]] = {}
             for sd in ("top", "bottom") if input_side == "auto" else (input_side,):
                 band = (z1, z1 + length) if sd == "top" else (z0 - length, z0)
-                tried[sd] = _blockers(problem, placed, spec, *band, spec.radius + clear)
+                tried[sd] = _blockers(problem, placed, spec, *band, reach + clear)
                 if not tried[sd]:
                     side = sd
                     break
@@ -312,44 +404,89 @@ def build_export(
                 hi = z1 + length
             else:
                 lo = z0 - length
-        mesh = _cylinder(spec.x, spec.y, spec.radius, lo, hi)
+        sides[spec.name] = side
+        mesh = _axle_mesh(spec, lo, hi, side, input_end, end_len)
         mesh.apply_scale(scale)
         axles[label] = mesh
         assembled_parts.append(mesh)
-        manifest_axles.append(
-            {
-                "file": f"ejes/{label}.stl", "name": spec.name, "input": spec.input,
-                "members": list(spec.members), "radius_mm": spec.radius * scale,
-                "length_mm": (hi - lo) * scale, "x_mm": spec.x * scale, "y_mm": spec.y * scale,
-                "z0_mm": lo * scale, "z1_mm": hi * scale, "side": side,
-                "protrusion_mm": input_length_mm if spec.input else pin_extra_mm,
-            }
-        )  # fmt: skip
+        entry = {
+            "file": f"ejes/{label}.stl", "name": spec.name, "input": spec.input,
+            "members": list(spec.members), "radius_mm": spec.radius * scale,
+            "length_mm": (hi - lo) * scale, "x_mm": spec.x * scale, "y_mm": spec.y * scale,
+            "z0_mm": lo * scale, "z1_mm": hi * scale, "side": side,
+            "protrusion_mm": input_length_mm if spec.input else pin_extra_mm,
+        }  # fmt: skip
+        if spec.input:
+            entry["end"] = input_end
+            if input_end == "hex":
+                entry["end_length_mm"] = input_end_mm
+                entry["across_flats_mm"] = 2.0 * spec.radius * scale
+        manifest_axles.append(entry)
+
+    single = None
+    manifest_single = None
+    if single_piece:
+        _t, _z, spaced = _placement(res, scale, layer_height_mm, gap_mm)
+        parts = []
+        for name, flat in flats.items():
+            m = flat.copy()
+            m.apply_translation((0.0, 0.0, spaced[name].z0 * scale))
+            parts.append(m)
+        for k, pin in enumerate(problem.pins):
+            if k in axle_of_pin:
+                continue
+            lo_p, hi_p, _a, _b = pin_extent(pin, spaced)
+            x, y = (float(v) for v in pin.path[0])
+            m = _cylinder(x, y, pin.radius, lo_p, hi_p)
+            m.apply_scale(scale)
+            parts.append(m)
+        for spec in problem.axles:
+            z0 = min(spaced[n].z0 for n in spec.members)
+            z1 = max(spaced[n].z1 for n in spec.members)
+            lo, hi = z0 - extra, z1 + extra
+            sd = sides[spec.name]
+            if spec.input and sd == "top":
+                hi = z1 + length
+            elif spec.input and sd == "bottom":
+                lo = z0 - length
+            m = _axle_mesh(spec, lo, hi, sd, input_end, end_len)
+            m.apply_scale(scale)
+            parts.append(m)
+        single = trimesh.util.concatenate(parts) if parts else trimesh.Trimesh()
+        if parts:  # apoyada en la cama: lo más bajo (la punta de un pasador o eje) en z = 0
+            single.apply_translation((0.0, 0.0, -float(single.bounds[0][2])))
+        ext = single.extents
+        manifest_single = {
+            "file": "una_pieza.stl", "layer_gap_mm": gap_mm,
+            "extents_mm": [float(ext[0]), float(ext[1]), float(ext[2])],
+        }  # fmt: skip
 
     assembled = trimesh.util.concatenate(assembled_parts) if assembled_parts else trimesh.Trimesh()
     manifest = {
         "schema": SCHEMA,
         "scale_mm_per_unit": scale,
         "clearance_mm": clearance_mm,
+        "layer_height_mm": layer_height_mm,
         "n_layers": res.plan.n_layers,
-        "total_height_mm": res.total_height * scale,
+        "total_height_mm": (layer_z[-1] + layer_thick[-1]) * scale if layer_z else 0.0,
         "layers": [
             {"layer": i, "z0_mm": z * scale, "thickness_mm": t * scale, "pieces": names}
             for i, (z, t, names) in enumerate(
-                zip(res.layer_z, res.thickness, res.by_layer(), strict=True)
+                zip(layer_z, layer_thick, res.by_layer(), strict=True)
             )
         ],
         "pieces": manifest_pieces,
         "pins": manifest_pins,
         "axles": manifest_axles,
+        "single_piece": manifest_single,
         "problems": problems,
     }  # fmt: skip
-    return ExportSet(pieces, pins, assembled, manifest, tuple(problems), axles)
+    return ExportSet(pieces, pins, assembled, manifest, tuple(problems), axles, single)
 
 
 def write_export(exp: ExportSet, directory: str | Path) -> list[Path]:
-    """Escribe ``piezas/*.stl``, ``pasadores/*.stl``, ``ejes/*.stl``, ``ensamblado.stl`` y
-    ``manifiesto.json``."""
+    """Escribe ``piezas/*.stl``, ``pasadores/*.stl``, ``ejes/*.stl``, ``ensamblado.stl``,
+    ``una_pieza.stl`` (si se pidió) y ``manifiesto.json``."""
     root = Path(directory)
     written: list[Path] = []
     for sub, group in (("piezas", exp.pieces), ("pasadores", exp.pins), ("ejes", exp.axles)):
@@ -362,6 +499,10 @@ def write_export(exp: ExportSet, directory: str | Path) -> list[Path]:
     asm = root / "ensamblado.stl"
     exp.assembled.export(asm)
     written.append(asm)
+    if exp.single is not None:
+        one = root / "una_pieza.stl"
+        exp.single.export(one)
+        written.append(one)
     man = root / "manifiesto.json"
     tmp = man.with_suffix(".tmp")
     tmp.write_text(json.dumps(exp.manifest, indent=2, ensure_ascii=False), encoding="utf-8")

@@ -141,6 +141,8 @@ Reglas: `ui` depende de `core`, nunca al revés. Las optimizaciones largas corre
 
 - M7 bundle 8 (lado de la entrada guardado y ventana viva): `ProjectState.input_side` (`"right"`, `"left"` o `None`; los proyectos anteriores se abren con `"right"`) se guarda en el JSON, entra en el historial (deshacer/rehacer restauran el selector) y, al cambiar el selector con la ventana «Red de engranajes» abierta, esa ventana pasa a los ejes nuevos (pisa las ediciones que tuviera). Probado en el núcleo (`test_project.py`); lo de la ventana, sin GTK, solo compilado y con ruff.
 
+- M7 bundle 9 (cierre de lo que estaba a medias; las cinco tareas pasaron de `[/]` a hechas): (1) **redondeo del pie del diente**: `gearshape.involute_outline(..., root_fillet=0.15)` (en módulos, 0 = esquina viva, tope 0,25) redondea con un cierre morfológico unido al contorno original, así que solo suma material dentro del juego del pie y la cabeza queda exacta; los tests de evolvente que miden el pie exacto usan `root_fillet=0`. (2) **personaje con anchos de fabricación**: `export.stl.fabrication_kwargs(scale, pin_diameter_mm=3, thickness_mm=3, clearance_mm=0.3, min_wall_mm=1.2)` devuelve `link_width`, `pin_radius`, `axle_radius` y los tres espesores en unidades del mundo para `solve_rig_layers`; con eso, **el bípedo real exporta sin ningún aviso** (antes 32) a 30 mm por unidad, 9 capas y 27 mm de alto (con los defaults del solver eran 20 mm por capa). El pivote de las siluetas está a 0,12 unidades del borde, así que con pasador de 3 mm hace falta `scale` ≥ 25 (a 20 siguen los avisos). (3) **altura de capa**: `build_export(layer_height_mm=)` sube el espesor de cada capa y de cada pieza a un múltiplo (0 = como antes; conviene 0,2). (4) **una sola pieza**: `build_export(single_piece=True, single_gap_mm=)` arma `ExportSet.single` (`una_pieza.stl`): todo armado, con las capas separadas por la holgura, apoyado en la cama; es impresión en el lugar, sin chavetas (cada pieza gira suelta sobre su eje). (5) **extremo del eje de entrada**: decidido hexagonal con `build_export(input_end="hex", input_end_mm=10)`: prisma con distancia entre caras igual al diámetro del eje (agarra un mandril de taladro); por defecto sigue `"round"`. El lado libre se mide con las esquinas del hexágono. `scripts/export_example.py` usa hex y 0,2 mm, y acepta `una_pieza` como cuarto argumento. Tests nuevos en `test_export_fdm.py` y `test_involute.py`.
+
 
 ### [/] In Progress
 - [x] M0 — ventana GTK, grilla, ejes, zoom con la rueda y pan arrastrando: confirmado en tu máquina (2026-10-23)
@@ -222,15 +224,10 @@ Reglas: `ui` depende de `core`, nunca al revés. Las optimizaciones largas corre
 - [ ] Vista 3D de solo lectura (con cámara orbital) para revisar planos y capas — ahora solo falta dibujar `RigLayers` (el núcleo ya está)
 
 **M7 — Exportación e impresión (paper §6.4)**
-- [/] Engranajes evolventes, eslabones, ejes y pines desde polígonos 2D extruidos — **hechos** eslabones, engranajes y pasadores extruidos de sus contornos (bundle 1) el diente **evolvente** (bundle 3, `gear_profile="involute"`) y los **ejes cilíndricos** (bundle 4); **falta** el redondeo del pie del diente
 - [ ] Opción de eslabones como varillas externas (filamento, varilla metálica o brochetas de bambú) en lugar de piezas impresas: exportar solo largo y diámetro, y agujeros del diámetro correcto
-- [/] Personaje como siluetas planas con orificios para los pines, como en los prototipos del video — las piezas del personaje que entran como cuerpos en el problema de capas ya salen con sus agujeros (bundle 1); falta probarlo con el bípedo o el Pushing Man reales y con anchos de fabricación
 - [ ] El desfase de cada mecanismo se materializa en el ángulo de montaje de sus manivelas sobre los engranajes (cada una rotada según su relación de velocidades); es una propuesta a validar con una impresión
-- [/] Parámetros FDM configurables: holgura (≈ 0,3 mm por defecto), espesor mínimo de pared, altura de capa — **hechos** holgura (`clearance_mm`), pared mínima (`min_wall_mm`), margen y separación en la cama; **falta** la altura de capa (hoy el espesor de cada capa es el de su pieza más gruesa, sin redondear a un múltiplo de la altura de capa del laminador)
-- [/] Un STL por pieza + placa de impresión ordenada; opción "una sola pieza" — **hecho** el STL por pieza y las placas (bundles 1 y 2); falta la opción «una sola pieza»
 - [x] Exportar también el eje de entrada, con largo suficiente para acoplar la manivela o el motor — hecho (bundle 4): `input_length_mm` (25 mm por defecto) desde la cara de la última pieza que lleva, por el lado libre; el solver de capas ya lo deja libre cuando hay forma (bundle 5); con el bípedo real no la hay (ver «Latest Blockers / Discoveries»)
 - [ ] Caja del mecanismo como pila de placas planas con agujeros (una placa por capa), como en los prototipos del cuadrúpedo, con los ejes atravesándolas; las patas inferiores son piezas de apoyo/soporte
-- [/] Acople del eje de entrada a un taladro o manivela (**hechos** el largo, `input_length_mm`, y el diámetro, `axle_radius`, configurables; **falta** decidir la forma del extremo): en el prototipo el motor es un taladro de mano (Black+Decker) acoplado al eje que sobresale; exportar el eje con largo y diámetro configurables (¿extremo hexagonal para el mandril? a decidir)
 - [ ] Prueba real con cuadrilátero + manivela y ajuste de holguras
 
 **M8 — Soportes y pulido (paper §6.3)**
@@ -280,6 +277,8 @@ Personaje 2D → dibujar 1–3 curvas → mecanismo optimizado por curva → un 
 Fuera del MVP: entrenamiento de la métrica, engranajes no circulares, movimiento 3D.
 
 ## Latest Blockers / Discoveries
+
+- Cierre de M7 (bundle 9): (a) **sin probar en una impresora**: el extremo hexagonal en un mandril real, el juego de 0,3 mm en la impresión en el lugar (la capa de arriba se imprime en el aire sobre la luz: hacen falta soportes o puentes) y el redondeo del pie con engranajes impresos; (b) la ventana no expone `fabrication_kwargs`, `layer_height_mm`, `single_piece` ni `input_end`: son parámetros de `build_export` y del script de ejemplo; (c) el aviso de arriba sobre «el eje de entrada del bípedo real no tiene lado libre» quedó resuelto por `input_at` (bundle 6).
 
 - `input_at` en la ventana (M7, bundle 7): (a) pendiente de probar con GTK real (`scripts/smoke_*.py` con Xvfb): el selector de lado, el panel de propiedades y que la ventana de engranajes abra con el eje de entrada afuera; (b) [hecho en el bundle 8] (c) [hecho en el bundle 8] (d) siguen los 32 avisos de pared mínima con anchos de fabricación y el ajuste del eje con la manivela sin decidir.
 
