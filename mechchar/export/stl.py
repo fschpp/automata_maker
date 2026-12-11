@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from shapely.geometry import MultiPolygon, Point, Polygon
+from shapely.geometry import MultiPolygon, Point, Polygon, box
 from shapely.ops import unary_union
 
 from mechchar.core.layerplan import PlacedBody, RigLayers
@@ -47,6 +47,8 @@ CIRCLE_SEGMENTS = 32
 SCHEMA = 2
 INPUT_SIDES = ("auto", "top", "bottom")
 INPUT_ENDS = ("round", "hex")
+SHAFT_KEYS = ("round", "d")
+KEY_FLAT = 0.65  # distancia del plano del eje «D» al centro, en radios (corte de 0,35 radios)
 
 
 @dataclass(frozen=True)
@@ -364,20 +366,37 @@ def _rod_mesh(rod: _Rod, rod_r_mm: float, zc_mm: float, scale: float):
     return mesh
 
 
-def _axle_mesh(spec, lo: float, hi: float, side: str | None, end: str, end_len: float):
+def _key_profile(x: float, y: float, r: float, keyed: bool, grow: float = 0.0) -> Polygon:
+    """Sección del eje (o de su agujero, con ``grow`` de holgura): un círculo, o con ``keyed`` un
+    círculo cortado por un plano a ``KEY_FLAT`` radios del centro, del lado +x (un eje «D»)."""
+    disc = Point(x, y).buffer(r + grow, quad_segs=CIRCLE_SEGMENTS // 4)
+    if not keyed:
+        return disc
+    big = 2.0 * (r + grow)
+    return disc.intersection(box(x - big, y - big, x + KEY_FLAT * r + grow, y + big))
+
+
+def _shaft(spec, z0: float, z1: float, keyed: bool):
+    """Cilindro (o prisma «D») del eje ``spec`` entre ``z0`` y ``z1``."""
+    if not keyed:
+        return _cylinder(spec.x, spec.y, spec.radius, z0, z1)
+    mesh = _extrude(_key_profile(spec.x, spec.y, spec.radius, True), z1 - z0)
+    mesh.apply_translation((0.0, 0.0, z0))
+    return mesh
+
+
+def _axle_mesh(
+    spec, lo: float, hi: float, side: str | None, end: str, end_len: float, keyed: bool = False
+):
     """Malla del eje ``spec`` entre ``lo`` y ``hi`` (mundo). El eje de entrada con ``end`` =
     ``"hex"`` termina, del lado ``side``, en un prisma hexagonal de ``end_len`` de largo."""
     if not (spec.input and end == "hex" and side is not None):
-        return _cylinder(spec.x, spec.y, spec.radius, lo, hi)
+        return _shaft(spec, lo, hi, keyed)
     trimesh = _trimesh()
     end_len = min(end_len, hi - lo)
     r_hex = _hex_circumradius(spec.radius)
     z_cut = hi - end_len if side == "top" else lo + end_len
-    round_part = (
-        _cylinder(spec.x, spec.y, spec.radius, lo, z_cut)
-        if side == "top"
-        else (_cylinder(spec.x, spec.y, spec.radius, z_cut, hi))
-    )
+    round_part = _shaft(spec, lo, z_cut, keyed) if side == "top" else _shaft(spec, z_cut, hi, keyed)
     z0, z1 = (z_cut, hi) if side == "top" else (lo, z_cut)
     hexa = trimesh.creation.cylinder(radius=r_hex, height=z1 - z0, sections=6)
     hexa.apply_translation((spec.x, spec.y, (z0 + z1) / 2.0))
@@ -406,6 +425,7 @@ def build_export(
     single_gap_mm: float | None = None,
     rig: Any = None,
     rod_diameter_mm: float = 0.0,
+    shaft_key: str = "d",
 ) -> ExportSet:
     """Mallas de las piezas, los pasadores, los ejes y el ensamblado del resultado de capas.
 
@@ -434,6 +454,12 @@ def build_export(
     ``rig``: el ``MultiRig`` del que salió el resultado. Con él el manifiesto trae ``assembly``, el
     ángulo de montaje de la manivela de cada mecanismo (``mount_angles``).
 
+    ``shaft_key``: cómo se fijan al eje sus engranajes y manivelas (el paper los pide soldados al
+    eje, §6.1). ``"d"`` (por defecto): el eje tiene un plano («D») del lado +x y los agujeros de las
+    piezas que lleva son del mismo perfil, así que giran con él y quedan en el ángulo en que están
+    dibujadas con el eje en su posición de referencia (la de ``mount_angles``). ``"round"``: eje
+    redondo y piezas sueltas (hay que pegarlas).
+
     ``rod_diameter_mm`` (0 = no hay varillas): los eslabones rectos de dos articulaciones que
     puedan (``manifest["rods"]``; los demás, con el motivo, en ``rods_skipped``) no se imprimen:
     pasan a ser varillas externas (filamento, varilla metálica, brocheta) de ese diámetro, tan
@@ -456,6 +482,8 @@ def build_export(
         raise ValueError(f"input_side debe ser uno de {INPUT_SIDES}")
     if input_end not in INPUT_ENDS:
         raise ValueError(f"input_end debe ser uno de {INPUT_ENDS}")
+    if shaft_key not in SHAFT_KEYS:
+        raise ValueError(f"shaft_key debe ser uno de {SHAFT_KEYS}")
     if not (math.isfinite(rod_diameter_mm) and rod_diameter_mm >= 0.0):
         raise ValueError("rod_diameter_mm no puede ser negativo")
     if input_end == "hex" and input_end_mm > input_length_mm:
@@ -485,18 +513,21 @@ def build_export(
         )
     rod_names = {r.name for r in rods}
     # (x, y, radio, qué es, índice del pasador o None si es el agujero de un eje sin pasador)
-    holes: dict[str, list[tuple[float, float, float, str, int | None]]] = {
+    keyed = shaft_key == "d"
+    holes: dict[str, list[tuple[float, float, float, bool, str, int | None]]] = {
         b.name: [] for b in problem.bodies
     }
     for k, pin in enumerate(problem.pins):
         x, y = (float(v) for v in pin.path[0])
         what = f"eje {axle_of_pin[k].name}" if k in axle_of_pin else f"pasador {k}"
         for name in pin.members:
-            holes[name].append((x, y, pin.radius + clear, what, k))
+            holes[name].append((x, y, pin.radius + clear, k in axle_of_pin and keyed, what, k))
     for spec in problem.axles:
         if spec.pin is None:  # un eje de una sola pieza: el solver no lo conoce, el agujero sí
             for name in spec.members:
-                holes[name].append((spec.x, spec.y, spec.radius + clear, f"eje {spec.name}", None))
+                holes[name].append(
+                    (spec.x, spec.y, spec.radius + clear, keyed, f"eje {spec.name}", None)
+                )
 
     problems: list[str] = []
     file_names = dict(zip((b.name for b in problem.bodies), _unique_names(
@@ -511,10 +542,7 @@ def build_export(
         poly = Polygon(np.asarray(body.shapes[0], dtype=float))
         if not poly.is_valid:
             poly = poly.buffer(0)
-        discs = [
-            Point(x, y).buffer(r, quad_segs=CIRCLE_SEGMENTS // 4)
-            for x, y, r, *_ in holes[body.name]
-        ]
+        discs = [_key_profile(x, y, r - clear, key, clear) for x, y, r, key, *_ in holes[body.name]]
         for (*_, what, _k), d in zip(holes[body.name], discs, strict=True):
             if not poly.contains(d):
                 problems.append(f"{body.name}: el agujero del {what} se sale del contorno")
@@ -632,7 +660,7 @@ def build_export(
             else:
                 lo = z0 - length
         sides[spec.name] = side
-        mesh = _axle_mesh(spec, lo, hi, side, input_end, end_len)
+        mesh = _axle_mesh(spec, lo, hi, side, input_end, end_len, keyed)
         mesh.apply_scale(scale)
         mesh = socketed(mesh, ("axle", spec.name), spec.x, spec.y, spec.radius, placed)
         axles[label] = mesh
@@ -644,7 +672,11 @@ def build_export(
             "z0_mm": lo * scale, "z1_mm": hi * scale, "side": side,
             "protrusion_mm": input_length_mm if spec.input else pin_extra_mm,
             "sockets": socket_info(("axle", spec.name), placed, spec.radius),
+            "key": shaft_key,
         }  # fmt: skip
+        if keyed:
+            entry["flat_distance_mm"] = KEY_FLAT * spec.radius * scale
+            entry["flat_direction_deg"] = 0.0
         if spec.input:
             entry["end"] = input_end
             if input_end == "hex":
@@ -697,7 +729,7 @@ def build_export(
                 hi = z1 + length
             elif spec.input and sd == "bottom":
                 lo = z0 - length
-            m = _axle_mesh(spec, lo, hi, sd, input_end, end_len)
+            m = _axle_mesh(spec, lo, hi, sd, input_end, end_len, keyed)
             m.apply_scale(scale)
             parts.append(socketed(m, ("axle", spec.name), spec.x, spec.y, spec.radius, spaced))
         for rod in rods:  # las varillas van en su sitio (a la altura de la capa con la luz)

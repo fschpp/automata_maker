@@ -299,3 +299,39 @@ def test_no_rods_by_default_and_a_negative_diameter_is_rejected(printable):
     assert exp.manifest["rods"] == [] and exp.rods == {} and exp.manifest["rods_skipped"] == []
     with pytest.raises(ValueError):
         build_export(printable, scale=SCALE, rod_diameter_mm=-1.0)
+
+
+# --- el eje «D»: los engranajes y manivelas giran con su eje ------------------------------------
+
+
+def _axle_member_piece(exp):
+    ax = next(a for a in exp.manifest["axles"] if len(a["members"]) > 1 or a["members"])
+    name = ax["members"][0]
+    piece = next(p for p in exp.manifest["pieces"] if p["name"] == name)
+    return ax, piece["file"].split("/")[1].removesuffix(".stl")
+
+
+def test_the_d_shaft_is_the_default_and_the_pieces_it_carries_have_the_same_flat(printable):
+    d = build_export(printable, scale=SCALE)
+    rnd = build_export(printable, scale=SCALE, shaft_key="round")
+    ax, label = _axle_member_piece(d)
+    assert ax["key"] == "d" and ax["flat_direction_deg"] == 0.0
+    assert ax["flat_distance_mm"] == pytest.approx(0.65 * ax["radius_mm"])
+    assert next(a for a in rnd.manifest["axles"] if a["name"] == ax["name"])["key"] == "round"
+    # el eje D tiene menos material que el redondo; el agujero D, en cambio, quita menos
+    key = ax["file"].split("/")[1].removesuffix(".stl")
+    assert d.axles[key].volume < rnd.axles[key].volume
+    assert d.pieces[label].volume > rnd.pieces[label].volume
+    assert d.problems == () and rnd.problems == ()
+
+
+def test_the_d_hole_keeps_the_wall_of_the_piece_it_goes_through(printable):
+    exp = build_export(printable, scale=SCALE)
+    assert exp.problems == ()
+    for mesh in exp.pieces.values():
+        assert mesh.is_watertight
+
+
+def test_the_shaft_key_is_validated(printable):
+    with pytest.raises(ValueError):
+        build_export(printable, scale=SCALE, shaft_key="square")

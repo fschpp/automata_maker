@@ -137,8 +137,10 @@ def test_the_input_axle_sticks_out_input_length_above_the_last_piece_it_carries(
     assert mesh.is_watertight
     assert mesh.bounds[0][2] == pytest.approx(entry["z0_mm"])
     assert mesh.bounds[1][2] == pytest.approx(entry["z1_mm"])
-    assert mesh.extents[0] == pytest.approx(2 * 1.5) and mesh.extents[1] == pytest.approx(2 * 1.5)
-    assert mesh.centroid[:2] == pytest.approx([0.0, 0.0], abs=1e-6)
+    # eje «D»: el diámetro completo en y, y en x el radio más el plano a 0,65 radios
+    assert mesh.extents[1] == pytest.approx(2 * 1.5)
+    assert mesh.extents[0] == pytest.approx(1.5 * (1 + 0.65), abs=0.05)
+    assert mesh.bounds[0][0] == pytest.approx(-1.5, abs=0.02)
 
 
 def test_the_input_axle_is_longer_than_any_other_axle(exp):
@@ -197,8 +199,8 @@ def test_the_intermediate_gear_gets_a_hole_and_an_axle_as_long_as_it_is_thick(tw
     assert a["z0_mm"] == pytest.approx(gear.z0 * SCALE - 1.0)
     assert a["side"] is None and not a["input"]
     name = entry["file"].split("/")[1][:-4]
-    tight = build_export(res, clearance_mm=0.0).pieces[name]
-    loose = build_export(res, clearance_mm=0.6).pieces[name]
+    tight = build_export(res, clearance_mm=0.0, shaft_key="round").pieces[name]
+    loose = build_export(res, clearance_mm=0.6, shaft_key="round").pieces[name]
     thickness = (gear.z1 - gear.z0) * SCALE
     removed = math.pi * ((1.5 + 0.6) ** 2 - 1.5**2) * thickness
     assert tight.volume - loose.volume == pytest.approx(removed, rel=0.02)
@@ -208,7 +210,7 @@ def test_a_crank_without_gears_gets_its_hole_for_the_input_axle():
     rig = fake_rig([(0.0, 0.0)])
     train, axes = plan_rig_train(rig)
     res = solve_rig_layers(rig, train, axes, n_steps=8, **PRINTABLE)
-    exp = build_export(res)
+    exp = build_export(res, shaft_key="round")
     assert exp.ok and list(exp.axles) == ["eje_entrada_m0"]
     crank = next(p for p in exp.manifest["pieces"] if p["name"] == "m0:crank")
     assert crank["axles"] == ["m0"]
@@ -321,8 +323,12 @@ def test_write_export_writes_the_axles_and_the_manifest_lists_them(exp, tmp_path
     assert all(tmp_path / "ejes" / p.name in paths for p in (tmp_path / "ejes").glob("*.stl"))
     for entry in man["axles"]:
         back = trimesh.load(tmp_path / entry["file"])
-        expected = math.pi * entry["radius_mm"] ** 2 * entry["length_mm"]
-        assert back.volume == pytest.approx(expected, rel=0.02)  # el círculo es un polígono
+        area = math.pi * entry["radius_mm"] ** 2
+        if entry["key"] == "d":  # el plano «D» recorta un segmento circular
+            from mechchar.export.stl import _key_profile
+
+            area = _key_profile(0.0, 0.0, entry["radius_mm"], True).area
+        assert back.volume == pytest.approx(area * entry["length_mm"], rel=0.02)
 
 
 def test_input_validation(two):
