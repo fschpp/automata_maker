@@ -197,3 +197,22 @@ def test_a_refined_mechanism_that_misses_the_attach_point_at_rest_gets_its_pose_
     )
     assert not np.allclose(rig.state0, unsolved)  # hubo que mover el personaje para cerrar
     assert rig.analyze().dof == 0
+
+
+def test_single_rig_wraps_one_fitted_mechanism_with_the_character(leg_mechanism):
+    from mechchar.core.character import LEG_ATTACH, LEG_MARKER, leg_character
+    from mechchar.core.rig import single_rig
+
+    p, variant = leg_mechanism
+    rig = single_rig(leg_character(), FOUR_BAR, p, variant, LEG_ATTACH, LEG_MARKER)
+    assert isinstance(rig, MultiRig) and [s.name for s in rig.subs] == ["leg"]
+    assert rig.phases == [0.0]
+    # un mecanismo que no se puede armar no es un rig
+    class NoBuild:
+        def build(self, *_a):
+            return None
+
+        def to_mechanism(self, *_a):
+            return None
+
+    assert single_rig(leg_character(), NoBuild(), p, variant, LEG_ATTACH, LEG_MARKER) is None

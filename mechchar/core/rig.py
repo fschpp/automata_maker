@@ -165,3 +165,24 @@ class MultiRig:
                 return np.asarray(state, dtype=float), False
             s = res.state
         return s, True
+
+
+def single_rig(
+    character: Character,
+    base: Any,
+    params: Any,
+    variant: Any,
+    attach: PointRef,
+    marker: PointRef,
+    name: str = "leg",
+    pose: dict[str, tuple[float, float, float]] | None = None,
+) -> MultiRig | None:
+    """Un ``MultiRig`` de un solo mecanismo: el ajustado (``base``: la familia base, con
+    ``build`` y ``to_mechanism``) unido a ``character`` por ``attach`` y con el marcador
+    ``marker``. Sirve para tratar la pierna de prueba o el Pushing Man como cualquier otro rig
+    (exportar, repartir en capas). ``None`` si el mecanismo no se puede armar."""
+    built = base.build(params, variant)
+    mech = base.to_mechanism(params, variant)
+    if built is None or mech is None:
+        return None
+    return MultiRig(character, [SubSpec(name, built, mech, attach, marker, pose)])

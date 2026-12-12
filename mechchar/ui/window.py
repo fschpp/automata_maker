@@ -42,7 +42,7 @@ from mechchar.core.project import (  # noqa: E402
     load_project,
     save_project,
 )
-from mechchar.core.rig import MultiRig, SubSpec  # noqa: E402
+from mechchar.core.rig import MultiRig, SubSpec, single_rig  # noqa: E402
 from mechchar.core.viewport import Viewport  # noqa: E402
 from mechchar.db.motion_db import (  # noqa: E402
     MotionDB,
@@ -655,10 +655,27 @@ class MainWindow(Gtk.ApplicationWindow):
             win = self._gear_window = GearWindow(self.get_application(), self._gear_model())
         win.present()
 
+    def _export_rig(self) -> MultiRig | None:
+        """El rig que se exporta: el bípedo, o el mecanismo ajustado a la pierna de prueba o al
+        Pushing Man envuelto en un rig de un solo mecanismo. ``None`` si no hay nada ajustado."""
+        if isinstance(self.mech, MultiRig):
+            return self.mech
+        result = getattr(self, "fit_result", None)
+        if result is None or not self.leg_families:
+            return None
+        fam = self._family(result.family)
+        return single_rig(
+            self.spec.factory(self.part_overrides), fam.base, result.params, result.variant,
+            self.attach_ref, self.marker_ref, self.spec.key,
+            fam.pose_for(result.params, result.variant),
+        )  # fmt: skip
+
     def _on_open_export(self, _button: Gtk.Button) -> None:
-        if not isinstance(self.mech, MultiRig):
+        rig = self._export_rig()
+        if rig is None:
             self.status.set_text(
-                "Elegí la escena «Bípedo» (un personaje con mecanismos) para exportarlo."
+                "Ajustá un mecanismo a un personaje (pierna de prueba, bípedo o Pushing Man) "
+                "para poder exportarlo."
             )
             return
         from mechchar.ui.export_dialog import ExportWindow
@@ -666,8 +683,10 @@ class MainWindow(Gtk.ApplicationWindow):
         win = getattr(self, "_export_window", None)
         if win is None or not win.get_visible():
             win = self._export_window = ExportWindow(
-                self.get_application(), self.mech, self.input_side
+                self.get_application(), rig, self.input_side
             )
+        else:  # ya abierta: se queda con las opciones y toma el rig actual
+            win.rig, win.input_side = rig, self.input_side
         win.present()
 
     def _gear_model(self) -> GearNetModel | None:

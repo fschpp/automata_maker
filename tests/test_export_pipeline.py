@@ -82,3 +82,18 @@ def test_the_window_exports_the_real_biped(biped_rig, tmp_path):  # noqa: F811
         win.start_export(str(tmp_path), threaded=False)
     assert win.last_report.error is None and (tmp_path / "manifiesto.json").exists()
     assert "Exportado en" in win.status.get_text() and not win.busy
+
+
+def test_a_single_leg_exports_fully_supported_with_no_warnings(leg_mechanism, tmp_path):  # noqa: F811
+    from mechchar.core.character import LEG_ATTACH, LEG_MARKER, leg_character
+    from mechchar.core.rig import single_rig
+    from tests.test_rig import FOUR_BAR
+
+    p, variant = leg_mechanism
+    rig = single_rig(leg_character(), FOUR_BAR, p, variant, LEG_ATTACH, LEG_MARKER)
+    rep = export_rig(rig, tmp_path)
+    # un solo mecanismo: no hay otro acoplador que le tape el eje, así que la pared lo alcanza todo
+    assert rep.error is None and rep.warnings == () and rep.ok
+    assert rep.n_layers == 5 and rep.n_walls == 1 and rep.total_height_mm == pytest.approx(15.0)
+    assert rep.manifest["support"]["unsupported"] == []
+    assert (tmp_path / "piezas" / "pared_inferior.stl").exists()
