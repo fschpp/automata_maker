@@ -33,7 +33,7 @@ import json
 import math
 import re
 import unicodedata
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -41,7 +41,10 @@ import numpy as np
 from shapely.geometry import MultiPolygon, Point, Polygon, box
 from shapely.ops import unary_union
 
+from mechchar.core.layerbuild import LayerProblem
 from mechchar.core.layerplan import PlacedBody, RigLayers
+from mechchar.core.layers import Pin
+from mechchar.core.support import plan_support
 
 CIRCLE_SEGMENTS = 32
 SCHEMA = 2
@@ -366,6 +369,34 @@ def _rod_mesh(rod: _Rod, rod_r_mm: float, zc_mm: float, scale: float):
     return mesh
 
 
+def _with_pivot_pins(
+    problem: LayerProblem, plan
+) -> tuple[LayerProblem, dict[str, tuple[str, int]]]:
+    """``problem`` con un pasador por cada pivote contra la bancada que una pared sostiene y que el
+    solver no conocía (con ``support_walls=True`` ya vienen), y el índice del pasador de cada
+    pivote por su nombre."""
+    pins = list(problem.pins)
+    keys: dict[str, tuple[str, int]] = {}
+    for sh in plan.shafts:
+        if sh.kind != "pivot":
+            continue
+        found = next(
+            (
+                k
+                for k, pin in enumerate(pins)
+                if math.hypot(float(pin.path[0][0]) - sh.x, float(pin.path[0][1]) - sh.y) < 1e-6
+                and set(pin.members) == set(sh.members)
+            ),
+            None,
+        )
+        if found is None:
+            path = np.array([[sh.x, sh.y]] * problem.n_steps)
+            pins.append(Pin(tuple(sh.members), path, sh.radius, open_end=True))  # una pieza sola
+            found = len(pins) - 1
+        keys[sh.name] = ("pin", found)
+    return replace(problem, pins=tuple(pins)), keys
+
+
 def _key_profile(x: float, y: float, r: float, keyed: bool, grow: float = 0.0) -> Polygon:
     """Sección del eje (o de su agujero, con ``grow`` de holgura): un círculo, o con ``keyed`` un
     círculo cortado por un plano a ``KEY_FLAT`` radios del centro, del lado +x (un eje «D»)."""
@@ -426,6 +457,12 @@ def build_export(
     rig: Any = None,
     rod_diameter_mm: float = 0.0,
     shaft_key: str = "d",
+    walls: str | tuple[str, ...] | None = None,
+    wall_thickness_mm: float = 3.0,
+    wall_gap_mm: float = 0.5,
+    wall_margin_mm: float = 6.0,
+    post_radius_mm: float = 2.0,
+    pivot_fit_mm: float = 0.0,
 ) -> ExportSet:
     """Mallas de las piezas, los pasadores, los ejes y el ensamblado del resultado de capas.
 
@@ -460,6 +497,16 @@ def build_export(
     dibujadas con el eje en su posición de referencia (la de ``mount_angles``). ``"round"``: eje
     redondo y piezas sueltas (hay que pegarlas).
 
+    ``walls`` (``None`` = sin paredes): paredes de soporte del paper (§6.3,
+    ``support.plan_support``).
+    ``"auto"``, o una tupla con ``"bottom"`` y/o ``"top"``. Cada eje de engranajes y cada pivote
+    de una pieza contra la bancada que alguna pared alcanza sin cruzar piezas la atraviesa; los
+    demás se informan en ``problems`` con las capas que los tapan. La lámina (``wall_thickness_mm``
+    de espesor, ``wall_gap_mm`` de luz con la pila de capas) lleva un agujero por eje: con
+    holgura en los ejes que giran y de ``pivot_fit_mm`` en los pivotes, que quedan fijos. Con dos
+    paredes hay hasta cuatro postes de ``post_radius_mm`` en las esquinas. Ejes y pivotes llegan
+    hasta la cara de afuera de la pared (``manifest["walls"]``, ``["posts"]``, ``["support"]``).
+
     ``rod_diameter_mm`` (0 = no hay varillas): los eslabones rectos de dos articulaciones que
     puedan (``manifest["rods"]``; los demás, con el motivo, en ``rods_skipped``) no se imprimen:
     pasan a ser varillas externas (filamento, varilla metálica, brocheta) de ese diámetro, tan
@@ -484,6 +531,16 @@ def build_export(
         raise ValueError(f"input_end debe ser uno de {INPUT_ENDS}")
     if shaft_key not in SHAFT_KEYS:
         raise ValueError(f"shaft_key debe ser uno de {SHAFT_KEYS}")
+    for name, v in (
+        ("wall_thickness_mm", wall_thickness_mm),
+        ("wall_margin_mm", wall_margin_mm),
+        ("post_radius_mm", post_radius_mm),
+    ):
+        if not (math.isfinite(v) and v > 0.0):
+            raise ValueError(f"{name} debe ser positivo")
+    for name, v in (("wall_gap_mm", wall_gap_mm), ("pivot_fit_mm", pivot_fit_mm)):
+        if not (math.isfinite(v) and v >= 0.0):
+            raise ValueError(f"{name} no puede ser negativo")
     if not (math.isfinite(rod_diameter_mm) and rod_diameter_mm >= 0.0):
         raise ValueError("rod_diameter_mm no puede ser negativo")
     if input_end == "hex" and input_end_mm > input_length_mm:
@@ -499,6 +556,19 @@ def build_export(
     clear = clearance_mm / scale
     wall = min_wall_mm / scale
     layer_thick, layer_z, placed = _placement(res, scale, layer_height_mm)
+    plan = None
+    pivot_key: dict[str, tuple[str, int]] = {}
+    att: dict[
+        tuple[str, Any], list[str]
+    ] = {}  # lados de pared de cada eje: ("axle", nombre) o ("pin", k)
+    if walls is not None:
+        plan = plan_support(
+            res, sides=walls, margin=wall_margin_mm / scale, post_radius=post_radius_mm / scale
+        )
+        problem, pivot_key = _with_pivot_pins(problem, plan)
+        for sh in plan.shafts:
+            key = ("axle", sh.name) if sh.kind == "axle" else pivot_key[sh.name]
+            att[key] = [w.side for w in plan.walls if sh.name in w.shafts]
     axle_of_pin = {a.pin: a for a in problem.axles if a.pin is not None}
     rod_r = rod_diameter_mm / 2.0 / scale
     rods: list[_Rod] = []
@@ -582,6 +652,28 @@ def build_export(
         z1 = max(pl[n].z1 for n in pin.members)
         return z0 - extra, z1 + extra, z0, z1
 
+    wall_gap = wall_gap_mm / scale
+    wall_t = wall_thickness_mm / scale
+
+    def wall_planes(pl: dict[str, PlacedBody]) -> dict[str, tuple[float, float]]:
+        """Por lado: (z de la cara de adentro, z de la cara de afuera) de la pared, en mundo."""
+        lo = min(b.z0 for b in pl.values())
+        hi = max(b.z1 for b in pl.values())
+        return {
+            "bottom": (lo - wall_gap, lo - wall_gap - wall_t),
+            "top": (hi + wall_gap, hi + wall_gap + wall_t),
+        }
+
+    def reach_walls(key, lo: float, hi: float, pl: dict[str, PlacedBody]) -> tuple[float, float]:
+        """``lo`` y ``hi`` de un eje que atraviesa paredes: llega a la cara de afuera."""
+        wz = wall_planes(pl)
+        sides_att = att.get(key, [])
+        if "bottom" in sides_att:
+            lo = min(lo, wz["bottom"][1])
+        if "top" in sides_att:
+            hi = max(hi, wz["top"][1])
+        return lo, hi
+
     def socket_z(sk: _Socket, pl: dict[str, PlacedBody]) -> float:
         return pl[sk.body].z0 + body_t_of[sk.body] / 2.0
 
@@ -611,16 +703,18 @@ def build_export(
         if k in axle_of_pin:  # los ejes salen aparte, con su largo y su nombre
             continue
         lo_p, hi_p, _z0, _z1 = pin_extent(pin, placed)
+        lo_p, hi_p = reach_walls(("pin", k), lo_p, hi_p, placed)
         x, y = (float(v) for v in pin.path[0])
         mesh = _cylinder(x, y, pin.radius, lo_p, hi_p)
         mesh.apply_scale(scale)
         mesh = socketed(mesh, ("pin", k), x, y, pin.radius, placed)
-        label = f"pasador_{k + 1:02d}"
+        label = f"pivote_{k + 1:02d}" if ("pin", k) in att else f"pasador_{k + 1:02d}"
         pins[label] = mesh
         assembled_parts.append(mesh)
         manifest_pins.append(
             {
                 "file": f"pasadores/{label}.stl", "members": list(pin.members),
+                "pivot": ("pin", k) in att, "wall_sides": att.get(("pin", k), []),
                 "radius_mm": pin.radius * scale, "length_mm": (hi_p - lo_p) * scale,
                 "x_mm": x * scale, "y_mm": y * scale,
                 "sockets": socket_info(("pin", k), placed, pin.radius),
@@ -633,10 +727,26 @@ def build_export(
     labels = _unique_names([f"eje {'entrada ' if a.input else ''}{a.name}" for a in problem.axles])
     length = input_length_mm / scale
     end_len = input_end_mm / scale
+
+    def axle_range(spec, pl: dict[str, PlacedBody], side: str | None) -> tuple[float, float]:
+        z0 = min(pl[n].z0 for n in spec.members)
+        z1 = max(pl[n].z1 for n in spec.members)
+        lo, hi = z0 - extra, z1 + extra
+        if spec.input and side == "top":
+            hi = z1 + length
+        elif spec.input and side == "bottom":
+            lo = z0 - length
+        lo, hi = reach_walls(("axle", spec.name), lo, hi, pl)
+        wz = wall_planes(pl)
+        if spec.input and side == "top" and "top" in att.get(("axle", spec.name), []):
+            hi = wz["top"][1] + length  # la entrada sobresale de la cara de afuera de la pared
+        if spec.input and side == "bottom" and "bottom" in att.get(("axle", spec.name), []):
+            lo = wz["bottom"][1] - length
+        return lo, hi
+
     for spec, label in zip(problem.axles, labels, strict=True):
         z0 = min(placed[n].z0 for n in spec.members)
         z1 = max(placed[n].z1 for n in spec.members)
-        lo, hi = z0 - extra, z1 + extra
         side = None
         if spec.input:
             # el prisma hexagonal es más ancho que el eje: el lado libre se mide con él
@@ -655,11 +765,8 @@ def build_export(
                     for sd, names in tried.items()
                 )
                 problems.append(f"eje de entrada {spec.name}: no tiene un lado libre ({where})")
-            if side == "top":
-                hi = z1 + length
-            else:
-                lo = z0 - length
         sides[spec.name] = side
+        lo, hi = axle_range(spec, placed, side)
         mesh = _axle_mesh(spec, lo, hi, side, input_end, end_len, keyed)
         mesh.apply_scale(scale)
         mesh = socketed(mesh, ("axle", spec.name), spec.x, spec.y, spec.radius, placed)
@@ -671,6 +778,7 @@ def build_export(
             "length_mm": (hi - lo) * scale, "x_mm": spec.x * scale, "y_mm": spec.y * scale,
             "z0_mm": lo * scale, "z1_mm": hi * scale, "side": side,
             "protrusion_mm": input_length_mm if spec.input else pin_extra_mm,
+            "wall_sides": att.get(("axle", spec.name), []),
             "sockets": socket_info(("axle", spec.name), placed, spec.radius),
             "key": shaft_key,
         }  # fmt: skip
@@ -683,6 +791,80 @@ def build_export(
                 entry["end_length_mm"] = input_end_mm
                 entry["across_flats_mm"] = 2.0 * spec.radius * scale
         manifest_axles.append(entry)
+
+    def build_walls(pl: dict[str, PlacedBody]) -> list[tuple[str, Any, float, str]]:
+        """Láminas (etiqueta, malla acostada en z = 0, z0 en mm, lado) con un agujero por eje."""
+        out = []
+        if plan is None:
+            return out
+        wz = wall_planes(pl)
+        shaft_by_name = {sh.name: sh for sh in plan.shafts}
+        for w in plan.walls:
+            holes = []
+            for name in w.shafts:
+                sh = shaft_by_name[name]
+                fit = clear if sh.kind == "axle" else pivot_fit_mm / scale
+                holes.append(
+                    Point(sh.x, sh.y).buffer(sh.radius + fit, quad_segs=CIRCLE_SEGMENTS // 4)
+                )
+            if len(plan.walls) == 2:
+                holes += [
+                    Point(q.x, q.y).buffer(q.radius + clear, quad_segs=CIRCLE_SEGMENTS // 4)
+                    for q in plan.posts
+                ]
+            solid = Polygon(w.outline).difference(unary_union(holes))
+            flat = _extrude(solid, wall_t)
+            flat.apply_scale(scale)
+            z0 = wz[w.side][0] if w.side == "top" else wz[w.side][1]
+            label = "pared_inferior" if w.side == "bottom" else "pared_superior"
+            out.append((label, flat, z0 * scale, w.side))
+        return out
+
+    def build_posts(pl: dict[str, PlacedBody]) -> list[tuple[str, Any]]:
+        if plan is None or len(plan.walls) < 2:
+            return []
+        wz = wall_planes(pl)
+        out = []
+        for i, q in enumerate(plan.posts):
+            m = _cylinder(q.x, q.y, q.radius, wz["bottom"][1], wz["top"][1])
+            m.apply_scale(scale)
+            out.append((f"poste_{i + 1:02d}", m))
+        return out
+
+    manifest_walls = []
+    manifest_posts = []
+    for label, flat, z0_mm, side in build_walls(placed):
+        pieces[label] = flat
+        up = flat.copy()
+        up.apply_translation((0.0, 0.0, z0_mm))
+        assembled_parts.append(up)
+        w = next(w for w in plan.walls if w.side == side)
+        manifest_walls.append(
+            {
+                "side": side, "file": f"piezas/{label}.stl", "z0_mm": z0_mm,
+                "thickness_mm": wall_thickness_mm, "shafts": list(w.shafts),
+                "width_mm": float(flat.extents[0]), "depth_mm": float(flat.extents[1]),
+            }
+        )  # fmt: skip
+    for label, m in build_posts(placed):
+        pins[label] = m
+        assembled_parts.append(m)
+        manifest_posts.append(
+            {
+                "file": f"pasadores/{label}.stl", "radius_mm": post_radius_mm,
+                "length_mm": float(m.extents[2]),
+            }
+        )  # fmt: skip
+    if plan is not None:
+        for name in plan.unsupported:
+            below, above = plan.blocked_by[name]
+            why = "; ".join(
+                f"por {where} lo tapan las capas {', '.join(map(str, ls))}"
+                for where, ls in (("abajo", below), ("arriba", above))
+                if ls
+            )
+            problems.append(f"{name}: ninguna pared lo alcanza ({why})")
+        problems.extend(plan.notes)
 
     rod_meshes: dict[str, Any] = {}
     manifest_rods = []
@@ -716,25 +898,25 @@ def build_export(
             if k in axle_of_pin:
                 continue
             lo_p, hi_p, _a, _b = pin_extent(pin, spaced)
+            lo_p, hi_p = reach_walls(("pin", k), lo_p, hi_p, spaced)
             x, y = (float(v) for v in pin.path[0])
             m = _cylinder(x, y, pin.radius, lo_p, hi_p)
             m.apply_scale(scale)
             parts.append(socketed(m, ("pin", k), x, y, pin.radius, spaced))
         for spec in problem.axles:
-            z0 = min(spaced[n].z0 for n in spec.members)
-            z1 = max(spaced[n].z1 for n in spec.members)
-            lo, hi = z0 - extra, z1 + extra
             sd = sides[spec.name]
-            if spec.input and sd == "top":
-                hi = z1 + length
-            elif spec.input and sd == "bottom":
-                lo = z0 - length
+            lo, hi = axle_range(spec, spaced, sd)
             m = _axle_mesh(spec, lo, hi, sd, input_end, end_len, keyed)
             m.apply_scale(scale)
             parts.append(socketed(m, ("axle", spec.name), spec.x, spec.y, spec.radius, spaced))
         for rod in rods:  # las varillas van en su sitio (a la altura de la capa con la luz)
             zc = spaced[rod.name].z0 + body_t_of[rod.name] / 2.0
             parts.append(_rod_mesh(rod, rod_diameter_mm / 2.0, zc * scale, scale))
+        for _label, flat, z0_mm, _side in build_walls(spaced):
+            m = flat.copy()
+            m.apply_translation((0.0, 0.0, z0_mm))
+            parts.append(m)
+        parts.extend(m for _label, m in build_posts(spaced))
         single = trimesh.util.concatenate(parts) if parts else trimesh.Trimesh()
         if parts:  # apoyada en la cama: lo más bajo (la punta de un pasador o eje) en z = 0
             single.apply_translation((0.0, 0.0, -float(single.bounds[0][2])))
@@ -762,6 +944,19 @@ def build_export(
         "pins": manifest_pins,
         "axles": manifest_axles,
         "single_piece": manifest_single,
+        "walls": manifest_walls,
+        "posts": manifest_posts,
+        "support": None
+        if plan is None
+        else {
+            "unsupported": list(plan.unsupported),
+            "shafts": [
+                {"name": sh.name, "kind": sh.kind, "reach_bottom": plan.reach[sh.name][0],
+                 "reach_top": plan.reach[sh.name][1], "walls": att.get(
+                    ("axle", sh.name) if sh.kind == "axle" else pivot_key[sh.name], [])}
+                for sh in plan.shafts
+            ],
+        },
         "rods": manifest_rods,
         "rods_skipped": [{"name": n, "reason": why} for n, why in rods_skipped],
         "assembly": {"mechanisms": mount_angles(rig)} if rig is not None else None,

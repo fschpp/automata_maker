@@ -1,10 +1,11 @@
 """Exporta a STL un rig de ejemplo (dos cuadriláteros unidos por una red de engranajes).
 
-    python scripts/export_example.py [carpeta] [mm_por_unidad] [perfil: involute|straight] [una_pieza]
+    python scripts/export_example.py [carpeta] [mm_por_unidad] [perfil: involute|straight] [una_pieza] [paredes]
 
 El eje de entrada termina en un hexágono para el mandril de un taladro, y el espesor de cada capa
 sube a un múltiplo de 0,2 mm (altura de capa del laminador). Con ``una_pieza`` escribe además
-``una_pieza.stl``: todo el mecanismo armado, para imprimir en el lugar.
+``una_pieza.stl``: todo el mecanismo armado, para imprimir en el lugar. Con ``paredes`` agrega las
+paredes de soporte del paper (§6.3) y, si son dos, los postes que las unen.
 
 Escribe ``piezas/``, ``pasadores/``, ``ejes/`` (con el eje de entrada, que sobresale para acoplar
 la manivela o el motor), ``ensamblado.stl`` y ``manifiesto.json``, y además las placas de
@@ -27,7 +28,8 @@ def main() -> None:
     out = sys.argv[1] if len(sys.argv) > 1 else "export_ejemplo"
     scale = float(sys.argv[2]) if len(sys.argv) > 2 else 10.0
     profile = sys.argv[3] if len(sys.argv) > 3 else "involute"
-    single = len(sys.argv) > 4 and sys.argv[4] == "una_pieza"
+    flags = set(sys.argv[4:])
+    single = "una_pieza" in flags
     rig = example_rig()
     train, axes = plan_rig_train(rig)
     # anchos de fabricación (no los de detección de choques): eslabón de 8 mm, pasador de 3 mm
@@ -37,7 +39,14 @@ def main() -> None:
     if not res.ok:
         print("sin capas:", res.plan.problems)
         return
-    exp = build_export(res, scale=scale, input_end="hex", layer_height_mm=0.2, single_piece=single)
+    exp = build_export(
+        res,
+        scale=scale,
+        input_end="hex",
+        layer_height_mm=0.2,
+        single_piece=single,
+        walls="auto" if "paredes" in flags else None,
+    )
     paths = write_export(exp, out)
     print(
         f"{res.plan.n_layers} capas, {len(exp.pieces)} piezas, {len(exp.pins)} pasadores, "

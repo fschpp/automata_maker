@@ -30,8 +30,14 @@ def test_fabrication_kwargs_are_in_world_units_and_leave_the_wall():
     assert kw["link_width"] * 30.0 >= 2 * (1.5 + 0.3 + 1.2)
 
 
-@pytest.mark.parametrize("bad", [{"scale": 0.0}, {"scale": 10.0, "pin_diameter_mm": -1.0},
-                                 {"scale": 10.0, "clearance_mm": -0.1}])
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"scale": 0.0},
+        {"scale": 10.0, "pin_diameter_mm": -1.0},
+        {"scale": 10.0, "clearance_mm": -0.1},
+    ],
+)
 def test_fabrication_kwargs_validate(bad):
     with pytest.raises(ValueError):
         fabrication_kwargs(**bad)
@@ -148,8 +154,9 @@ def test_the_hex_end_is_a_prism_with_flats_equal_to_the_shaft_diameter(printable
     assert mesh.extents[0] > round_mesh.extents[0] * 1.1
     # a lo largo del prisma el corte es un hexágono: 6 caras laterales planas
     top = mesh.bounds[1][2] if entry["side"] == "top" else mesh.bounds[0][2]
-    section = mesh.section(plane_origin=(0, 0, top + (-1.0 if entry["side"] == "top" else 1.0)),
-                           plane_normal=(0, 0, 1))
+    section = mesh.section(
+        plane_origin=(0, 0, top + (-1.0 if entry["side"] == "top" else 1.0)), plane_normal=(0, 0, 1)
+    )
     assert section is not None
     from shapely.geometry import MultiPoint
 
@@ -163,8 +170,9 @@ def test_the_hex_end_is_validated(printable):
     with pytest.raises(ValueError):
         build_export(printable, scale=SCALE, input_end="star")
     with pytest.raises(ValueError):
-        build_export(printable, scale=SCALE, input_end="hex", input_length_mm=5.0,
-                     input_end_mm=10.0)
+        build_export(
+            printable, scale=SCALE, input_end="hex", input_length_mm=5.0, input_end_mm=10.0
+        )
 
 
 # --- ángulo de montaje de las manivelas --------------------------------------------------------
@@ -335,3 +343,140 @@ def test_the_d_hole_keeps_the_wall_of_the_piece_it_goes_through(printable):
 def test_the_shaft_key_is_validated(printable):
     with pytest.raises(ValueError):
         build_export(printable, scale=SCALE, shaft_key="square")
+
+
+# --- paredes de soporte (paper §6.3) -----------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def walled(printable):
+    return {
+        "none": build_export(printable, scale=SCALE),
+        "auto": build_export(printable, scale=SCALE, walls="auto"),
+        "both": build_export(printable, scale=SCALE, walls=("bottom", "top")),
+    }
+
+
+def test_there_are_no_walls_by_default(walled):
+    exp = walled["none"]
+    assert exp.manifest["walls"] == [] and exp.manifest["posts"] == [] and exp.problems == ()
+    assert exp.manifest["support"] is None
+    assert "pared_inferior" not in exp.pieces
+
+
+def test_auto_walls_hold_what_they_reach_and_report_the_axle_nobody_reaches(walled):
+    exp = walled["auto"]
+    (wall,) = exp.manifest["walls"]
+    assert wall["side"] == "bottom" and wall["thickness_mm"] == 3.0
+    assert set(wall["shafts"]) == {"entrada", "intermedio 1.1", "pivote 1"}
+    mesh = exp.pieces["pared_inferior"]
+    assert mesh.is_watertight and mesh.bounds[0][2] == pytest.approx(0.0, abs=1e-9)
+    # el eje de las piernas no lo alcanza ninguna pared: se informa con las capas que lo tapan
+    (problem,) = exp.problems
+    assert problem.startswith("l_leg: ninguna pared lo alcanza") and "capas" in problem
+    assert not exp.ok and exp.manifest["support"]["unsupported"] == ["l_leg"]
+
+
+def test_the_shafts_reach_the_outer_face_of_the_wall_and_the_input_sticks_out_of_it(walled):
+    exp = walled["auto"]
+    (wall,) = exp.manifest["walls"]
+    outer = wall["z0_mm"]  # la pared de abajo: su cara de afuera es la de más abajo
+    axles = {a["name"]: a for a in exp.manifest["axles"]}
+    assert axles["intermedio 1.1"]["z0_mm"] == pytest.approx(outer)
+    assert axles["intermedio 1.1"]["wall_sides"] == ["bottom"]
+    assert axles["l_leg"]["wall_sides"] == [] and axles["l_leg"]["z0_mm"] > outer
+    (pivot,) = (p for p in exp.manifest["pins"] if p["pivot"])
+    assert pivot["wall_sides"] == ["bottom"] and "pivote_" in pivot["file"]
+    pin_mesh = exp.pins[pivot["file"].split("/")[1].removesuffix(".stl")]
+    assert pin_mesh.bounds[0][2] == pytest.approx(outer, abs=1e-6)
+
+
+def _hole_radius(mesh, x_mm, y_mm, near):
+    """Radio del agujero de ``mesh`` centrado en (x, y): distancia media de los vértices de la cara
+    de abajo que están cerca del centro (los del borde del agujero)."""
+    v = mesh.vertices[abs(mesh.vertices[:, 2] - mesh.bounds[0][2]) < 1e-6][:, :2]
+    d = np.hypot(v[:, 0] - x_mm, v[:, 1] - y_mm)
+    return float(d[d < near].mean())
+
+
+def test_the_wall_has_a_loose_hole_for_a_turning_axle_and_a_snug_one_for_a_pivot(walled, printable):
+    exp = walled["auto"]
+    wall = exp.pieces["pared_inferior"]
+    axles = {a["name"]: a for a in exp.manifest["axles"]}
+    mid = axles["intermedio 1.1"]  # gira: radio + holgura (0,3 mm)
+    assert _hole_radius(wall, mid["x_mm"], mid["y_mm"], 3.0) == pytest.approx(
+        mid["radius_mm"] + 0.3, abs=0.02
+    )
+    (pivot,) = (p for p in exp.manifest["pins"] if p["pivot"])  # fijo: su radio (ajuste 0)
+    assert _hole_radius(wall, pivot["x_mm"], pivot["y_mm"], 3.0) == pytest.approx(
+        pivot["radius_mm"], abs=0.02
+    )
+    snug = build_export(printable, scale=SCALE, walls="auto", pivot_fit_mm=0.2)
+    wall2 = snug.pieces["pared_inferior"]
+    assert _hole_radius(wall2, pivot["x_mm"], pivot["y_mm"], 3.0) == pytest.approx(
+        pivot["radius_mm"] + 0.2, abs=0.02
+    )
+
+
+def test_two_walls_get_four_corner_posts_that_pass_through_both(walled):
+    exp = walled["both"]
+    assert [w["side"] for w in exp.manifest["walls"]] == ["bottom", "top"]
+    assert len(exp.manifest["posts"]) == 4 and {"poste_01", "poste_04"} <= set(exp.pins)
+    bottom, top = (w["z0_mm"] for w in exp.manifest["walls"])
+    for post in exp.manifest["posts"]:
+        assert post["length_mm"] == pytest.approx(top + 3.0 - bottom)
+    axles = {a["name"]: a for a in exp.manifest["axles"]}
+    assert axles["entrada"]["wall_sides"] == ["bottom", "top"]
+    # la entrada sobresale 25 mm de la cara de afuera de la pared de arriba
+    assert axles["entrada"]["z1_mm"] == pytest.approx(top + 3.0 + 25.0)
+
+
+def test_walls_go_into_the_assembly_and_the_single_piece(printable, walled):
+    plain = walled["none"].assembled.volume
+    assert walled["auto"].assembled.volume > plain
+    one = build_export(printable, scale=SCALE, walls="auto", single_piece=True)
+    base = build_export(printable, scale=SCALE, single_piece=True)
+    assert one.single.volume > base.single.volume
+
+
+def test_the_walls_pass_through_write_export_and_the_plates(walled, tmp_path):
+    from mechchar.export.plate import build_plates
+    from mechchar.export.stl import write_export
+
+    write_export(walled["both"], tmp_path)
+    assert (tmp_path / "piezas" / "pared_inferior.stl").exists()
+    assert (tmp_path / "pasadores" / "poste_01.stl").exists()
+    assert build_plates(walled["both"], bed_mm=(300.0, 300.0)).plates
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"wall_thickness_mm": 0.0},
+        {"wall_margin_mm": -1.0},
+        {"post_radius_mm": 0.0},
+        {"wall_gap_mm": -0.1},
+        {"pivot_fit_mm": -0.1},
+        {"walls": "left"},
+    ],
+)
+def test_the_wall_parameters_are_validated(printable, bad):
+    with pytest.raises(ValueError):
+        build_export(printable, scale=SCALE, **{"walls": "auto", **bad})
+
+
+def test_a_pivot_of_a_single_piece_becomes_a_pin_with_a_free_end(printable):
+    from types import SimpleNamespace
+
+    from mechchar.core.support import Shaft
+    from mechchar.export.stl import _with_pivot_pins
+
+    shaft = Shaft("pivote 9", "pivot", 1.5, 2.5, 0.05, ("l_leg:crank",), 0, 0)
+    problem, keys = _with_pivot_pins(printable.problem, SimpleNamespace(shafts=[shaft]))
+    kind, k = keys["pivote 9"]
+    assert kind == "pin" and k == len(printable.problem.pins)
+    pin = problem.pins[k]
+    assert pin.members == ("l_leg:crank",) and pin.open_end and tuple(pin.path[0]) == (1.5, 2.5)
+    # si ya hay un pasador igual, se reusa en vez de repetirlo
+    again, keys2 = _with_pivot_pins(problem, SimpleNamespace(shafts=[shaft]))
+    assert keys2["pivote 9"] == (kind, k) and len(again.pins) == len(problem.pins)

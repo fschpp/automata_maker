@@ -81,6 +81,16 @@ class LinkSpec:
 
 
 @dataclass(frozen=True)
+class WallPin:
+    """Pivote de una pieza contra la bancada: el eje que una pared de soporte tiene que sostener."""
+
+    body: str
+    x: float
+    y: float
+    radius: float
+
+
+@dataclass(frozen=True)
 class LayerProblem:
     bodies: tuple[Body, ...]
     pins: tuple[Pin, ...]
@@ -88,6 +98,7 @@ class LayerProblem:
     n_steps: int
     axles: tuple[AxleSpec, ...] = ()
     links: tuple[LinkSpec, ...] = ()
+    wall_pins: tuple[WallPin, ...] = ()
 
 
 def _ring(geom) -> np.ndarray:
@@ -138,11 +149,17 @@ def build_layer_problem(
     pin_radius: float = 0.08,
     axle_radius: float = 0.15,
     gear_profile: str = "straight",
+    support_walls: bool = False,
 ) -> LayerProblem:
     """Piezas, pasadores y engranajes del rig a lo largo de un ciclo.
 
     ``train`` y ``axes`` (de ``gearlink.plan_rig_train``) agregan la red de engranajes. Lanza
-    ``ValueError`` si el ciclo del rig no se puede recorrer."""
+    ``ValueError`` si el ciclo del rig no se puede recorrer.
+
+    ``support_walls``: todos los ejes (los de engranajes, los intermedios y los pivotes de piezas
+    contra la bancada) entran al solver como pasadores con un extremo libre: así queda al menos un
+    lado, por arriba o por abajo, por el que una pared de soporte (``support.plan_support``) los
+    alcanza sin cruzar piezas. Es más restrictivo y puede pedir más capas."""
     for name, v in (
         ("link_width", link_width),
         ("part_thickness", part_thickness),
@@ -230,11 +247,17 @@ def build_layer_problem(
                 members.append(k)
 
     pins: list[Pin] = []
+    wall_pins: list[WallPin] = []
     for members in groups.values():
         with_body = [k for k in members if k[0] in body_of]
         names = sorted({body_of[k[0]] for k in with_body})
         if len(names) < 2:
-            continue  # un eje contra la bancada: entra a la pared (M8)
+            # un eje contra la bancada: lo sostiene una pared de soporte (M8)
+            if names and any(k[0] in fixed for k in members):
+                comp, p = with_body[0]
+                x, y = world_point(states[0], comp, p)
+                wall_pins.append(WallPin(names[0], float(x), float(y), pin_radius))
+            continue
         if all(k[0] in fixed for k in with_body):
             continue  # piezas del chasis unidas entre sí: son una sola cosa rígida
         comp, p = with_body[0]
@@ -252,11 +275,28 @@ def build_layer_problem(
     if train is not None and axes is not None:
         _add_gear_train(
             rig, train, axes, states, bodies, pins, meshes, body_of,
-            gear_thickness, axle_radius, gear_profile, axle_specs,
+            gear_thickness, axle_radius, gear_profile, axle_specs, support_walls,
         )  # fmt: skip
+    if support_walls:  # los pivotes contra la bancada también tienen que llegar a una pared
+        covered = {
+            (round(spec.x, KEY_DECIMALS), round(spec.y, KEY_DECIMALS), m)
+            for spec in axle_specs
+            for m in spec.members
+        }
+        groups_by_pos: dict[tuple[float, float], list[WallPin]] = {}
+        for wp in wall_pins:
+            if (round(wp.x, KEY_DECIMALS), round(wp.y, KEY_DECIMALS), wp.body) in covered:
+                continue  # es el eje de un engranaje
+            groups_by_pos.setdefault(
+                (round(wp.x, KEY_DECIMALS), round(wp.y, KEY_DECIMALS)), []
+            ).append(wp)
+        for (x, y), grp in groups_by_pos.items():
+            names = tuple(dict.fromkeys(wp.body for wp in grp))
+            pins.append(Pin(names, np.array([[x, y]] * n_steps), pin_radius, open_end=True))
     return LayerProblem(
-        tuple(bodies), tuple(pins), tuple(meshes), n_steps, tuple(axle_specs), tuple(links)
-    )
+        tuple(bodies), tuple(pins), tuple(meshes), n_steps, tuple(axle_specs), tuple(links),
+        tuple(wall_pins),
+    )  # fmt: skip
 
 
 def free_input_point(
@@ -338,6 +378,7 @@ def _add_gear_train(
     axle_radius: float,
     profile: str = "straight",
     axle_specs: list[AxleSpec] | None = None,
+    open_axles: bool = False,
 ) -> None:
     n_steps = len(states)
     rotations = [gear_rotations(train, 2.0 * math.pi * k / n_steps) for k in range(n_steps)]
@@ -374,14 +415,31 @@ def _add_gear_train(
         ax = train.axes[i]
         pin_index = None
         is_input = i == rep[train.root]
-        if len(members) >= 2 or is_input:  # el de entrada siempre: el solver le deja un lado libre
+        if len(members) >= 2 or is_input or open_axles:  # el de entrada siempre: lado libre
             pin_index = len(pins)
             pins.append(  # el eje de entrada sobresale por un extremo: ese lado queda libre
-                Pin(members, np.array([[ax.x, ax.y]] * n_steps), axle_radius, open_end=is_input)
+                Pin(
+                    members,
+                    np.array([[ax.x, ax.y]] * n_steps),
+                    axle_radius,
+                    open_end=is_input or open_axles,
+                )
             )
         specs.append(AxleSpec(ax.name, ax.x, ax.y, members, axle_radius, is_input, pin_index))
     for ci, c in enumerate(train.connections):  # cada intermedio gira sobre su propio eje
         for gi, g in enumerate(c.gears[1:-1], start=1):
+            idle_pin = None
+            if open_axles:  # el intermedio también tiene que llegar a una pared
+                idle_pin = len(pins)
+                pins.append(
+                    Pin(
+                        (names[ci][gi],), np.array([[g.x, g.y]] * n_steps), axle_radius,
+                        open_end=True,
+                    )
+                )  # fmt: skip
             specs.append(
-                AxleSpec(f"intermedio {ci + 1}.{gi}", g.x, g.y, (names[ci][gi],), axle_radius)
-            )
+                AxleSpec(
+                    f"intermedio {ci + 1}.{gi}", g.x, g.y, (names[ci][gi],), axle_radius,
+                    False, idle_pin,
+                )
+            )  # fmt: skip
