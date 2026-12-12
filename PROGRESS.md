@@ -151,6 +151,8 @@ Reglas: `ui` depende de `core`, nunca al revés. Las optimizaciones largas corre
 
 - M8 bundle 1 (paredes de soporte, paper §6.3): `core/support.py` (`plan_support`, `support_shafts`, `layer_occupancy`), sin GTK. En vez de voxelizar, el barrido de cada capa es la **unión exacta** de los contornos de sus piezas en todos los pasos más los discos de los pasadores que la cruzan (no hay resolución de grilla). Las paredes son láminas perpendiculares a los ejes, por debajo de la primera capa o por encima de la última; un eje llega a una si ninguna capa más allá de las suyas le pisa el disco. `sides="auto"` elige las menos que sostengan todo lo alcanzable; cada eje atraviesa todas las que alcanza; los que ninguna alcanza se informan con las capas que los tapan (`blocked_by`). Con dos paredes comparten la lámina, que cubre todo lo que se mueve, y hay hasta 4 postes en las esquinas. `LayerProblem.wall_pins` (`WallPin`) lista los pivotes contra la bancada (antes se descartaban) y `build_layer_problem(support_walls=True)` pide al solver un extremo libre en todos los ejes. `build_export(walls="auto"|("bottom","top")…)`: láminas `pared_inferior/superior` con un agujero por eje (con holgura si gira, `pivot_fit_mm` en los pivotes, que quedan fijos), ejes y pivotes (`pivote_NN`) alargados hasta la cara de afuera, la entrada sobresale de la pared, postes `poste_NN`, y `manifest["walls"|"posts"|"support"]`; funciona también con una sola pieza y con varillas. `scripts/export_example.py` acepta `paredes`. Tests en `test_support.py` y `test_export_fdm.py`.
 
+- M8 bundle 2 (empaquetado con pip, parte hecha): el wheel se construye (`python -m build --wheel`, sin archivos de datos que falten, solo `.py`) y se instala en un entorno limpio con `mechchar --help` andando; las funciones sin GTK exigen los extras: `pip install "mechchar[layers,export]"` (ortools, trimesh, mapbox_earcut, manifold3d) y la GUI `[ui]` más GTK4 del sistema. Nuevo `mechchar --prueba-impresion CARPETA [--pasador MM]` escribe la pieza de prueba (cuadrilátero con manivela y tira de holguras) sin GTK ni scripts, probado desde el wheel instalado. **Falta** (Flatpak, y publicar en PyPI / elegir licencia de distribución si hace falta).
+
 
 ### [/] In Progress
 - [x] M0 — ventana GTK, grilla, ejes, zoom con la rueda y pan arrastrando: confirmado en tu máquina (2026-10-23)
@@ -239,7 +241,6 @@ Reglas: `ui` depende de `core`, nunca al revés. Las optimizaciones largas corre
 
 **M8 — Soportes y pulido (paper §6.3)**
 - [ ] Paredes de soporte en L: en los renders del T-Rex y del cuadrúpedo los engranajes y ejes están entre dos paredes translúcidas que forman una esquina (dos planos perpendiculares); el modelo de paredes debe admitir varios planos, no solo uno — **queda**: hoy solo hay paredes perpendiculares a los ejes (abajo y/o arriba de la pila), que son las que sostienen ejes; las paredes laterales (el segundo plano de la «L») no sostienen ejes y no se generan.
-- [ ] Empaquetado (pip primero, Flatpak después)
 
 **Post-MVP**
 - [ ] Engranajes no circulares para timing (§4.3: RBF thin-plate, r₁ + r₂ = a). En los renders de GALOP algunos engranajes parecen ovalados o triangulares redondeados; sería coherente con usarlos para el timing del galope, pero no lo puedo confirmar por las capturas
@@ -282,6 +283,8 @@ Personaje 2D → dibujar 1–3 curvas → mecanismo optimizado por curva → un 
 Fuera del MVP: entrenamiento de la métrica, engranajes no circulares, movimiento 3D.
 
 ## Latest Blockers / Discoveries
+
+- M8, eje de las piernas (`l_leg`) — **causa**: los acopladores contienen el eje de la manivela en algún paso (se midió: distancia 0, no es un roce por el ancho del eslabón), así que quedan fuera del rango de capas del eje y lo tapan por los dos lados; el solver con extremos libres tampoco encuentra capas (infactible en 1 s, hasta con 16 capas). Una pared intermedia no sirve: el pasador manivela–acoplador gira alrededor del eje y la lámina quedaría partida en un disco central y un resto. Salidas reales: cambiar el mecanismo o la longitud/posición de la manivela para que el acoplador no pase por su eje, o sostener ese eje con un voladizo desde la pared del otro lado.
 
 - M8, bípedo real: **el eje de las piernas (`l_leg`) no lo alcanza ninguna pared** (lo tapan por abajo y por arriba los acopladores, que barren sobre el eje de la manivela); el export lo informa en `problems`. `support_walls=True` tampoco lo arregla: con los extremos libres el solver no encuentra capas y cae a la solución sin esa condición (nota en `res.notes`). El paper deja ese caso al usuario (elegir un plano de pared intermedio, que acá no existe porque las capas están apiladas) o a reubicar el eje; queda abierto. Tampoco se probó nada impreso: el ajuste de los agujeros de pared (holgura / `pivot_fit_mm`) y los postes.
 

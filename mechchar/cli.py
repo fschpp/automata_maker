@@ -14,10 +14,25 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--gears", action="store_true", help="abre solo el editor de la red de engranajes"
     )
+    parser.add_argument(
+        "--prueba-impresion",
+        metavar="CARPETA",
+        help="escribe en CARPETA la pieza de prueba (cuadrilátero con manivela y tira de holguras) "
+        "para imprimir antes que un personaje; no necesita GTK",
+    )
+    parser.add_argument(
+        "--pasador",
+        type=float,
+        default=3.0,
+        metavar="MM",
+        help="diámetro del pasador de la prueba de impresión (por defecto 3 mm)",
+    )
     args = parser.parse_args(argv)
     if args.version:
         print(__version__)
         return 0
+    if args.prueba_impresion:
+        return _test_print(args.prueba_impresion, args.pasador)
 
     try:
         from mechchar.ui.app import run
@@ -32,6 +47,38 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
     return run(gears=args.gears)
+
+
+def _test_print(out: str, pin_diameter_mm: float) -> int:
+    """Escribe la impresión de prueba (sin GTK): piezas, placas de la cama y manifiesto."""
+    try:
+        from mechchar.export.calibration import build_test_print
+        from mechchar.export.plate import build_plates, write_plates
+        from mechchar.export.stl import write_export
+    except ImportError as exc:
+        print(
+            f"Faltan dependencias de exportación: {exc}\n"
+            'Instalá los extras: pip install "mechchar[layers,export]"',
+            file=sys.stderr,
+        )
+        return 1
+    try:
+        exp = build_test_print(pin_diameter_mm=pin_diameter_mm, layer_height_mm=0.2)
+    except ValueError as exc:
+        print(f"No se pudo armar la prueba: {exc}", file=sys.stderr)
+        return 2
+    paths = write_export(exp, out)
+    plates = build_plates(exp)
+    write_plates(plates, out)
+    print(f"{len(paths)} archivos en {out}/ y {len(plates.plates)} placa en {out}/placas/")
+    print("Tira de holguras, de menor a mayor (el bisel marca la menor):")
+    for h in exp.manifest["clearance_strip"]["holes"]:
+        hole = f"Ø {h['hole_diameter_mm']:.2f}"
+        print(f"  agujero {h['index']}: holgura {h['clearance_mm']:g} mm ({hole})")
+    print("Usá la holgura del primer agujero en que el pasador de prueba gira suelto.")
+    for problem in (*exp.problems, *plates.problems):
+        print("  aviso:", problem)
+    return 0
 
 
 if __name__ == "__main__":
