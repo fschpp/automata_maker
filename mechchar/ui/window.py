@@ -256,6 +256,12 @@ class MainWindow(Gtk.ApplicationWindow):
         self.gears_button.set_tooltip_text("Abre el editor de la red de engranajes")
         self.gears_button.connect("clicked", self._on_open_gears)
         controls.append(self.gears_button)
+        self.export_button = Gtk.Button(label="Exportar…")
+        self.export_button.set_tooltip_text(
+            "Arma las piezas para imprimir (STL), las placas y el manifiesto"
+        )
+        self.export_button.connect("clicked", self._on_open_export)
+        controls.append(self.export_button)
         self.input_dropdown = Gtk.DropDown.new_from_strings([t for t, _ in INPUT_SIDES])
         self.input_dropdown.set_tooltip_text(
             "Dónde va el eje de entrada (manivela o motor) de la red de engranajes"
@@ -647,6 +653,21 @@ class MainWindow(Gtk.ApplicationWindow):
         win = getattr(self, "_gear_window", None)
         if win is None or not win.get_visible():
             win = self._gear_window = GearWindow(self.get_application(), self._gear_model())
+        win.present()
+
+    def _on_open_export(self, _button: Gtk.Button) -> None:
+        if not isinstance(self.mech, MultiRig):
+            self.status.set_text(
+                "Elegí la escena «Bípedo» (un personaje con mecanismos) para exportarlo."
+            )
+            return
+        from mechchar.ui.export_dialog import ExportWindow
+
+        win = getattr(self, "_export_window", None)
+        if win is None or not win.get_visible():
+            win = self._export_window = ExportWindow(
+                self.get_application(), self.mech, self.input_side
+            )
         win.present()
 
     def _gear_model(self) -> GearNetModel | None:

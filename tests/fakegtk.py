@@ -274,6 +274,8 @@ class FakeCanvas(DrawingArea):
 def _glib():
     g = types.SimpleNamespace()
     g.SOURCE_CONTINUE = True
+    g.Error = Exception
+    g.idle_add = lambda fn, *args: fn(*args)  # sin bucle principal: se ejecuta en el acto
     g.markup_escape_text = lambda s: (
         s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     )
@@ -309,10 +311,17 @@ def installed():
     gi.repository = repo
     canvas = types.ModuleType("mechchar.ui.canvas")
     canvas.Canvas = FakeCanvas
-    names = ["gi", "gi.repository", "mechchar.ui.canvas", "mechchar.ui.gear_scene"]
+    names = [
+        "gi",
+        "gi.repository",
+        "mechchar.ui.canvas",
+        "mechchar.ui.gear_scene",
+        "mechchar.ui.export_dialog",
+    ]
     saved = {n: sys.modules.get(n) for n in names}
     sys.modules.update({"gi": gi, "gi.repository": repo, "mechchar.ui.canvas": canvas})
     sys.modules.pop("mechchar.ui.gear_scene", None)
+    sys.modules.pop("mechchar.ui.export_dialog", None)
     try:
         yield gtk
     finally:

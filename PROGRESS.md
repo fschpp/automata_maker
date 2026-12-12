@@ -153,6 +153,8 @@ Reglas: `ui` depende de `core`, nunca al revés. Las optimizaciones largas corre
 
 - M8 bundle 2 (empaquetado con pip, parte hecha): el wheel se construye (`python -m build --wheel`, sin archivos de datos que falten, solo `.py`) y se instala en un entorno limpio con `mechchar --help` andando; las funciones sin GTK exigen los extras: `pip install "mechchar[layers,export]"` (ortools, trimesh, mapbox_earcut, manifold3d) y la GUI `[ui]` más GTK4 del sistema. Nuevo `mechchar --prueba-impresion CARPETA [--pasador MM]` escribe la pieza de prueba (cuadrilátero con manivela y tira de holguras) sin GTK ni scripts, probado desde el wheel instalado. **Falta** (Flatpak, y publicar en PyPI / elegir licencia de distribución si hace falta).
 
+- Exportar desde la ventana (bundle 14): `export/pipeline.py` — `export_rig(rig, carpeta, ExportOptions)` encadena `plan_input_train` → `solve_rig_layers(**fabrication_kwargs)` → `build_export` → `write_export` → `build_plates`/`write_plates` y devuelve un `ExportReport` (`error`, archivos, placas, capas, alto, paredes, varillas y `warnings` con lo que hay que revisar, `summary()` en español); nunca lanza por un problema del diseño o de las opciones, lo devuelve en `error`, y los avisos no impiden escribir. Opciones por defecto: 30 mm por unidad, pasador de 3 mm, piezas de 3 mm, holgura 0,3 mm, capa 0,2 mm, eje «D», extremo hexagonal, paredes automáticas; `free_axles` (pedirle al solver un extremo libre en todos los ejes) va apagado porque, cuando no hay solución, el solver pierde también el orden z del personaje. `ui/export_dialog.py` — ventana «Exportar para imprimir» (escala, pasador, espesor, holgura, altura de capa, varillas, paredes, hex, eje D, una pieza) que elige la carpeta con `Gtk.FileDialog.select_folder`, exporta en otro hilo y muestra el resumen; el botón «Exportar…» de la ventana principal la abre (usa el lado de entrada elegido). Tests con el GTK de mentira (`test_export_dialog.py`, `fakegtk` ahora simula `GLib.idle_add`) y de punta a punta con el bípedo real (`test_export_pipeline.py`). **Sin probar con GTK real**: el diálogo de carpeta y el hilo no se ejercitaron; las opciones no se guardan en el proyecto.
+
 
 ### [/] In Progress
 - [x] M0 — ventana GTK, grilla, ejes, zoom con la rueda y pan arrastrando: confirmado en tu máquina (2026-10-23)
@@ -283,6 +285,8 @@ Personaje 2D → dibujar 1–3 curvas → mecanismo optimizado por curva → un 
 Fuera del MVP: entrenamiento de la métrica, engranajes no circulares, movimiento 3D.
 
 ## Latest Blockers / Discoveries
+
+- Exportar desde la ventana: pendiente probar con GTK real (que el botón «Exportar…» abra la ventana, que `Gtk.FileDialog.select_folder` devuelva la carpeta y que el hilo no deje la ventana congelada); un `scripts/smoke_*.py` con Xvfb sería lo siguiente.
 
 - M8, eje de las piernas (`l_leg`) — **causa**: los acopladores contienen el eje de la manivela en algún paso (se midió: distancia 0, no es un roce por el ancho del eslabón), así que quedan fuera del rango de capas del eje y lo tapan por los dos lados; el solver con extremos libres tampoco encuentra capas (infactible en 1 s, hasta con 16 capas). Una pared intermedia no sirve: el pasador manivela–acoplador gira alrededor del eje y la lámina quedaría partida en un disco central y un resto. Salidas reales: cambiar el mecanismo o la longitud/posición de la manivela para que el acoplador no pase por su eje, o sostener ese eje con un voladizo desde la pared del otro lado.
 

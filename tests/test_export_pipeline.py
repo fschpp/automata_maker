@@ -70,3 +70,15 @@ def test_wall_sides_map_to_the_support_api():
     assert ExportOptions(walls="top").wall_sides() == ("top",)
     assert ExportOptions(walls="auto").wall_sides() == "auto"
     assert ExportOptions(walls=None).wall_sides() is None
+
+
+def test_the_window_exports_the_real_biped(biped_rig, tmp_path):  # noqa: F811
+    from tests import fakegtk
+
+    with fakegtk.installed():
+        from mechchar.ui import export_dialog
+
+        win = export_dialog.ExportWindow(None, rig=biped_rig)
+        win.start_export(str(tmp_path), threaded=False)
+    assert win.last_report.error is None and (tmp_path / "manifiesto.json").exists()
+    assert "Exportado en" in win.status.get_text() and not win.busy

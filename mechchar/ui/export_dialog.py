@@ -1,0 +1,181 @@
+"""Ventana «Exportar para imprimir» (M7): las opciones de fabricación y un botón que arma, en otro
+hilo, la carpeta lista para imprimir con ``mechchar.export.pipeline.export_rig``.
+
+La lógica está en ``export/pipeline.py`` (con sus tests); acá solo se arma la ventana.
+"""
+
+from __future__ import annotations
+
+import threading
+from typing import Any
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+from gi.repository import GLib, Gtk  # noqa: E402
+
+from mechchar.export.pipeline import ExportOptions, ExportReport, export_rig  # noqa: E402
+
+WALL_CHOICES: tuple[tuple[str, str | None], ...] = (
+    ("Sin paredes de soporte", None),
+    ("Paredes automáticas", "auto"),
+    ("Solo la de abajo", "bottom"),
+    ("Solo la de arriba", "top"),
+    ("Abajo y arriba (con postes)", "both"),
+)
+
+
+def _spin(lo: float, hi: float, step: float, value: float) -> Gtk.SpinButton:
+    spin = Gtk.SpinButton.new_with_range(lo, hi, step)
+    spin.set_value(value)
+    return spin
+
+
+class ExportWindow(Gtk.ApplicationWindow):
+    def __init__(self, app: Gtk.Application, rig: Any, input_side: str | None = "right") -> None:
+        super().__init__(
+            application=app, title="Exportar para imprimir", default_width=460, default_height=620
+        )
+        self.rig = rig
+        self.busy = False
+        self.last_report: ExportReport | None = None
+        d = ExportOptions(input_side=input_side)
+        self.input_side = input_side
+
+        self.scale = _spin(5.0, 120.0, 1.0, d.scale_mm)
+        self.scale.set_tooltip_text(
+            "Milímetros por unidad del dibujo: define el tamaño del personaje"
+        )
+        self.pin = _spin(1.0, 10.0, 0.5, d.pin_diameter_mm)
+        self.thickness = _spin(1.0, 10.0, 0.5, d.thickness_mm)
+        self.clearance = _spin(0.0, 1.0, 0.05, d.clearance_mm)
+        self.clearance.set_tooltip_text(
+            "Holgura radial de cada agujero; la da la tira de la prueba de impresión"
+        )
+        self.layer_height = _spin(0.0, 0.6, 0.05, d.layer_height_mm)
+        self.rod = _spin(0.0, 6.0, 0.25, d.rod_diameter_mm)
+        self.rod.set_tooltip_text(
+            "0 = eslabones impresos; más de 0 = varillas externas de ese diámetro"
+        )
+        grid = Gtk.Grid(column_spacing=8, row_spacing=4)
+        rows = (
+            ("Escala (mm por unidad)", self.scale),
+            ("Diámetro de pasadores y ejes (mm)", self.pin),
+            ("Espesor de las piezas (mm)", self.thickness),
+            ("Holgura de los agujeros (mm)", self.clearance),
+            ("Altura de capa del laminador (mm)", self.layer_height),
+            ("Varillas en lugar de eslabones: diámetro (mm)", self.rod),
+        )
+        for i, (text, widget) in enumerate(rows):
+            grid.attach(Gtk.Label(label=text, xalign=0.0), 0, i, 1, 1)
+            grid.attach(widget, 1, i, 1, 1)
+
+        self.walls = Gtk.DropDown.new_from_strings([t for t, _ in WALL_CHOICES])
+        self.walls.set_selected(next(k for k, (_t, v) in enumerate(WALL_CHOICES) if v == d.walls))
+        self.hex_end = Gtk.CheckButton(label="Extremo hexagonal en el eje de entrada (mandril)")
+        self.hex_end.set_active(d.input_end == "hex")
+        self.keyed = Gtk.CheckButton(label="Engranajes y manivelas fijos al eje (eje «D»)")
+        self.keyed.set_active(d.shaft_key == "d")
+        self.single = Gtk.CheckButton(
+            label="Además, todo armado en una pieza (impresión en el lugar)"
+        )
+        self.single.set_active(d.single_piece)
+
+        self.export_button = Gtk.Button(label="Exportar…")
+        self.export_button.set_tooltip_text(
+            "Elige la carpeta y escribe las piezas, las placas y el manifiesto"
+        )
+        self.export_button.connect("clicked", self._on_export_clicked)
+        self.status = Gtk.Label(
+            label="Elegí las opciones y la carpeta donde escribir.", xalign=0.0, wrap=True
+        )
+        self.status.add_css_class("monospace")
+
+        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        for margin in ("start", "end", "top", "bottom"):
+            getattr(panel, f"set_margin_{margin}")(10)
+        for w in (
+            grid,
+            self.walls,
+            self.hex_end,
+            self.keyed,
+            self.single,
+            self.export_button,
+            self.status,
+        ):
+            panel.append(w)
+        scroller = Gtk.ScrolledWindow()
+        scroller.set_child(panel)
+        self.set_child(scroller)
+
+    # --- opciones -------------------------------------------------------------------------------
+    def options(self) -> ExportOptions:
+        """Las opciones que muestran los controles. Lanza ``ValueError`` si alguna no vale."""
+        sel = int(self.walls.get_selected())
+        return ExportOptions(
+            scale_mm=self.scale.get_value(),
+            pin_diameter_mm=self.pin.get_value(),
+            thickness_mm=self.thickness.get_value(),
+            clearance_mm=self.clearance.get_value(),
+            layer_height_mm=self.layer_height.get_value(),
+            rod_diameter_mm=self.rod.get_value(),
+            input_side=self.input_side,
+            input_end="hex" if self.hex_end.get_active() else "round",
+            shaft_key="d" if self.keyed.get_active() else "round",
+            walls=WALL_CHOICES[sel][1] if 0 <= sel < len(WALL_CHOICES) else None,
+            single_piece=self.single.get_active(),
+        )
+
+    # --- exportar -------------------------------------------------------------------------------
+    def _on_export_clicked(self, _button: Gtk.Button) -> None:
+        if self.busy:
+            return
+        try:
+            self.options()
+        except ValueError as exc:
+            self.status.set_text(f"Opciones que no valen: {exc}")
+            return
+        self._choose_folder()
+
+    def _choose_folder(self) -> None:
+        dialog = Gtk.FileDialog()
+        dialog.set_title("Carpeta donde exportar")
+        dialog.select_folder(self, None, self._on_folder_chosen)
+
+    def _on_folder_chosen(self, dialog: Gtk.FileDialog, result: Any) -> None:
+        try:
+            path = dialog.select_folder_finish(result).get_path()
+        except GLib.Error:
+            return  # canceló
+        self.start_export(path)
+
+    def start_export(self, folder: str, threaded: bool = True) -> None:
+        """Exporta a ``folder``; con ``threaded`` en otro hilo, para no congelar la ventana."""
+        if self.busy:
+            return
+        try:
+            options = self.options()
+        except ValueError as exc:
+            self.status.set_text(f"Opciones que no valen: {exc}")
+            return
+        self.busy = True
+        self.export_button.set_sensitive(False)
+        self.status.set_text(
+            "Exportando… (arma las capas y las piezas; puede tardar unos segundos)"
+        )
+
+        def work() -> None:
+            report = export_rig(self.rig, folder, options)
+            GLib.idle_add(self._on_done, report)
+
+        if threaded:
+            threading.Thread(target=work, daemon=True).start()
+        else:
+            work()
+
+    def _on_done(self, report: ExportReport) -> bool:
+        self.busy = False
+        self.last_report = report
+        self.export_button.set_sensitive(True)
+        self.status.set_text(report.summary())
+        return False  # GLib.SOURCE_REMOVE
