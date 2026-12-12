@@ -1,0 +1,72 @@
+"""De un rig a una carpeta lista para imprimir en un paso (M7/M8)."""
+
+import json
+
+import pytest
+
+pytest.importorskip("ortools")
+pytest.importorskip("trimesh")
+
+from mechchar.export.pipeline import ExportOptions, export_rig  # noqa: E402
+from tests.test_export_axles import biped_rig, leg_mechanism  # noqa: E402,F401,F811
+
+
+def test_the_default_options_export_the_real_biped(biped_rig, tmp_path):  # noqa: F811
+    rep = export_rig(biped_rig, tmp_path)
+    assert rep.error is None and rep.n_layers == 9 and rep.total_height_mm == pytest.approx(27.0)
+    assert rep.n_walls == 1 and rep.n_rods == 0 and rep.n_plates >= 1
+    assert (tmp_path / "manifiesto.json").exists() and (tmp_path / "placas").is_dir()
+    assert (tmp_path / "piezas" / "pared_inferior.stl").exists()
+    assert json.loads((tmp_path / "manifiesto.json").read_text())["n_layers"] == 9
+    # el eje de las piernas queda sin pared: se avisa, pero se escribió todo
+    assert any("l_leg" in w and "ninguna pared" in w for w in rep.warnings) and not rep.ok
+    text = rep.summary()
+    assert "27.0 mm" in text and "Para revisar" in text and "1 pared" in text
+
+
+def test_the_options_reach_the_export(biped_rig, tmp_path):  # noqa: F811
+    opts = ExportOptions(
+        scale_mm=36.0, rod_diameter_mm=2.0, walls="both", single_piece=True, input_side="left"
+    )
+    rep = export_rig(biped_rig, tmp_path, opts)
+    assert rep.error is None and rep.n_walls == 2 and rep.n_rods >= 2
+    assert (tmp_path / "una_pieza.stl").exists()
+    assert rep.manifest["scale_mm_per_unit"] == 36.0
+    assert any(a["input"] and a["end"] == "hex" for a in rep.manifest["axles"])
+
+
+def test_without_walls_there_are_none_and_no_free_axle_condition(biped_rig, tmp_path):  # noqa: F811
+    rep = export_rig(biped_rig, tmp_path, ExportOptions(walls=None))
+    assert rep.n_walls == 0 and not (tmp_path / "piezas" / "pared_inferior.stl").exists()
+    assert rep.warnings == () and rep.ok and "Sin avisos" in rep.summary()
+
+
+def test_a_scale_that_leaves_no_wall_is_reported_not_raised(biped_rig, tmp_path):  # noqa: F811
+    rep = export_rig(biped_rig, tmp_path, ExportOptions(scale_mm=20.0, walls=None))
+    assert rep.error is None and any("pared" in w for w in rep.warnings)  # pared mínima
+
+
+def test_a_failure_of_the_design_comes_back_as_an_error(biped_rig, tmp_path):  # noqa: F811
+    rep = export_rig(biped_rig, tmp_path, ExportOptions(thickness_mm=1.0, rod_diameter_mm=2.0))
+    assert rep.error is not None and "varilla" in rep.error
+    assert rep.summary().startswith("No se pudo exportar") and rep.n_files == 0 and not rep.ok
+    assert not any(tmp_path.iterdir())  # no escribió nada
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"scale_mm": 0.0}, {"pin_diameter_mm": -1.0}, {"clearance_mm": -0.1},
+        {"input_side": "up"}, {"walls": "left"}, {"n_steps": 2}, {"rod_diameter_mm": -1.0},
+    ],
+)  # fmt: skip
+def test_the_options_are_validated(bad):
+    with pytest.raises(ValueError):
+        ExportOptions(**bad)
+
+
+def test_wall_sides_map_to_the_support_api():
+    assert ExportOptions(walls="both").wall_sides() == ("bottom", "top")
+    assert ExportOptions(walls="top").wall_sides() == ("top",)
+    assert ExportOptions(walls="auto").wall_sides() == "auto"
+    assert ExportOptions(walls=None).wall_sides() is None
