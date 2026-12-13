@@ -21,6 +21,26 @@ def main(argv: list[str] | None = None) -> int:
         "para imprimir antes que un personaje; no necesita GTK",
     )
     parser.add_argument(
+        "--no-circulares",
+        metavar="CARPETA",
+        help="escribe en CARPETA un par de engranajes no circulares (§4.3) con una razón de "
+        "velocidades 1 + AMPLITUD·cos θ; no necesita GTK",
+    )
+    parser.add_argument(
+        "--amplitud",
+        type=float,
+        default=0.3,
+        metavar="A",
+        help="variación de la razón de velocidades del par no circular (0 a 0,6; por defecto 0,3)",
+    )
+    parser.add_argument(
+        "--distancia",
+        type=float,
+        default=40.0,
+        metavar="MM",
+        help="distancia entre ejes del par no circular (por defecto 40 mm)",
+    )
+    parser.add_argument(
         "--pasador",
         type=float,
         default=3.0,
@@ -33,6 +53,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.prueba_impresion:
         return _test_print(args.prueba_impresion, args.pasador)
+    if args.no_circulares:
+        return _noncircular(args.no_circulares, args.amplitud, args.distancia)
 
     try:
         from mechchar.ui.app import run
@@ -47,6 +69,47 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
     return run(gears=args.gears)
+
+
+def _noncircular(out: str, amplitude: float, distance_mm: float) -> int:
+    """Escribe un par de engranajes no circulares de ejemplo (sin GTK)."""
+    import math
+
+    try:
+        import numpy as np
+
+        from mechchar.core.noncircular import mesh_overlap, pair_from_ratio
+        from mechchar.export.noncircular import build_pair_export
+        from mechchar.export.plate import build_plates, write_plates
+        from mechchar.export.stl import write_export
+    except ImportError as exc:
+        print(
+            f"Faltan dependencias de exportación: {exc}\n"
+            'Instalá los extras: pip install "mechchar[layers,export]"',
+            file=sys.stderr,
+        )
+        return 1
+    try:
+        theta = 2.0 * math.pi * np.arange(360) / 360
+        pair = pair_from_ratio(
+            1.0 + amplitude * np.cos(theta), a=distance_mm, module=1.5, backlash=0.2
+        )
+        exp = build_pair_export(pair)
+    except ValueError as exc:
+        print(f"No se pudo armar el par: {exc}", file=sys.stderr)
+        return 2
+    paths = write_export(exp, out)
+    plates = build_plates(exp)
+    write_plates(plates, out)
+    lo, hi = pair.ratio_range
+    print(f"{len(paths)} archivos en {out}/ y {len(plates.plates)} placa en {out}/placas/")
+    print(
+        f"{pair.n_teeth} dientes de módulo {pair.module:.2f} mm; razón de velocidades de "
+        f"{lo:.2f} a {hi:.2f}; solape al girar: {mesh_overlap(pair, 36):.4f}"
+    )
+    for problem in (*exp.problems, *plates.problems):
+        print("  aviso:", problem)
+    return 0
 
 
 def _test_print(out: str, pin_diameter_mm: float) -> int:
