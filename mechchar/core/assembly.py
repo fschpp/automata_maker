@@ -11,6 +11,7 @@ from __future__ import annotations
 import dataclasses
 import math
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import ClassVar
 
@@ -161,15 +162,21 @@ class Phase(Constraint):
 
 @dataclass
 class Drive(Constraint):
-    """Input Driver: θ = ratio·2π·t + offset, con t ∈ [0, 1] la fase de un ciclo."""
+    """Input Driver: θ = ratio·2π·t + offset, con t ∈ [0, 1] la fase de un ciclo.
+
+    ``timing`` (opcional) reemplaza a ``ratio·2π·t`` por una función de la fase que da el ángulo
+    de la manivela (sin el ``offset``): así la manivela no gira pareja, como cuando la mueve un par
+    de engranajes no circulares (``noncircular``). ``ratio`` sigue diciendo el sentido de giro."""
 
     comp: int
     ratio: float = 1.0
     offset: float = 0.0
+    timing: Callable[[float], float] | None = None
     n_eq: ClassVar[int] = 1
 
     def residual(self, s: np.ndarray, t: float) -> np.ndarray:
-        return np.array([s[3 * self.comp + 2] - (self.ratio * TWO_PI * t + self.offset)])
+        angle = self.ratio * TWO_PI * t if self.timing is None else self.timing(t)
+        return np.array([s[3 * self.comp + 2] - (angle + self.offset)])
 
     def jacobian(self, s: np.ndarray, t: float, out: np.ndarray) -> None:
         out[0, 3 * self.comp + 2] += 1.0

@@ -32,19 +32,22 @@ distintas) sino como **orden** entre planos: ``z_order`` da los pares ``(abajo, 
 
 from __future__ import annotations
 
+import copy
 import math
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
 
 import numpy as np
 from shapely.geometry import MultiPoint, Point
 from shapely.ops import unary_union
 
-from mechchar.core.assembly import FixedState, PointOnLine, world_point
+from mechchar.core.assembly import Drive, FixedState, PointOnLine, world_point
 from mechchar.core.assembly import Pin as PinConstraint
-from mechchar.core.gearlink import RigAxes, plan_rig_train, rig_axes
+from mechchar.core.gearlink import RigAxes, plan_rig_train, rig_axes, timed_connection
 from mechchar.core.gearnet import GearTrain, representatives
 from mechchar.core.gearshape import PROFILES, gear_rotations, outline
 from mechchar.core.layers import Body, Pin
+from mechchar.core.noncircular import pair_from_ratio
 from mechchar.core.rig import MultiRig
 
 CYCLE_RESOLUTION = 360  # pasos con que se recorre el ciclo antes de tomar los pedidos
@@ -150,6 +153,7 @@ def build_layer_problem(
     axle_radius: float = 0.15,
     gear_profile: str = "straight",
     support_walls: bool = False,
+    timing: Mapping[int, np.ndarray] | None = None,
 ) -> LayerProblem:
     """Piezas, pasadores y engranajes del rig a lo largo de un ciclo.
 
@@ -159,7 +163,14 @@ def build_layer_problem(
     ``support_walls``: todos los ejes (los de engranajes, los intermedios y los pivotes de piezas
     contra la bancada) entran al solver como pasadores con un extremo libre: así queda al menos un
     lado, por arriba o por abajo, por el que una pared de soporte (``support.plan_support``) los
-    alcanza sin cruzar piezas. Es más restrictivo y puede pedir más capas."""
+    alcanza sin cruzar piezas. Es más restrictivo y puede pedir más capas.
+
+    ``timing`` (``{mecanismo: φ'(θ)}``, de ``noncircular.timing_for_mechanism``): ese mecanismo
+    no gira pareja sino con la función de tiempo de un par de engranajes no circulares que lo une
+    directo al eje de entrada (``plan_rig_train(timed=)``). Los dos engranajes de esa conexión
+    pasan a ser los del par (``noncircular.pair_from_ratio``) y la manivela del mecanismo, y las
+    de los que comparten su eje, avanzan con ``φ(θ)``; así las capas se calculan con las poses
+    y los dientes de verdad."""
     for name, v in (
         ("link_width", link_width),
         ("part_thickness", part_thickness),
@@ -180,10 +191,18 @@ def build_layer_problem(
     # Se recorre con la resolución con que se validan las ramas y de ahí se toman los pasos
     # pedidos: con pocos pasos el salto entre fases consecutivas parecería un cambio de rama.
     fine = max(CYCLE_RESOLUTION, n_steps)
-    cyc = rig.asm.trace_cycle(rig.state0, fine)
+    timed: dict[int, _TimedEdge] = {}
+    asm = rig.asm
+    if timing:
+        if train is None or axes is None:
+            raise ValueError("el tiempo no circular necesita la red de engranajes")
+        timed, asm = _timed_edges(rig, train, axes, timing)
+    cyc = asm.trace_cycle(rig.state0, fine)
     if not cyc.ok:
         raise ValueError(f"no se pudo recorrer el ciclo del rig: {cyc.reason}")
-    states = cyc.states[[round(k * fine / n_steps) % fine for k in range(n_steps)]]
+    picks = [round(k * fine / n_steps) % fine for k in range(n_steps)]
+    states = cyc.states[picks]
+    phases = [p / fine for p in picks]  # la fase t de cada paso
     fixed = {c.comp for c in rig.asm.constraints if isinstance(c, FixedState)}
     radii = _disc_radii(rig)
     local = _local_points(rig)
@@ -276,6 +295,7 @@ def build_layer_problem(
         _add_gear_train(
             rig, train, axes, states, bodies, pins, meshes, body_of,
             gear_thickness, axle_radius, gear_profile, axle_specs, support_walls,
+            timed, phases,
         )  # fmt: skip
     if support_walls:  # los pivotes contra la bancada también tienen que llegar a una pared
         covered = {
@@ -319,6 +339,70 @@ def free_input_point(
     ys = [a.y for a in rig_axes(rig).axes]
     x = float(pts[:, 0].max() + margin if side == "right" else pts[:, 0].min() - margin)
     return x, float(np.mean(ys))
+
+
+@dataclass(frozen=True)
+class _TimedEdge:
+    """Una conexión del tren con un par de engranajes no circulares en vez de los redondos."""
+
+    pair: object  # ``noncircular.NonCircularPair``
+    origin: tuple[float, float]  # eje del motor del par (el de entrada)
+    angle: float  # dirección del eje del motor al del movido
+    mirror: bool  # el movido tiene que girar antihorario: se espeja el par
+
+    def shapes(self, phases: list[float]) -> tuple[tuple[np.ndarray, ...], tuple[np.ndarray, ...]]:
+        """Contornos (motor, movido) en el mundo, uno por fase del ciclo."""
+        c, s = math.cos(self.angle), math.sin(self.angle)
+        rot = np.array([[c, s], [-s, c]])
+        motor, driven = [], []
+        for t in phases:
+            o1, o2 = self.pair.outlines(2.0 * math.pi * t)  # type: ignore[attr-defined]
+            if self.mirror:
+                o1, o2 = o1 * (1.0, -1.0), o2 * (1.0, -1.0)
+            motor.append(o1 @ rot + self.origin)
+            driven.append(o2 @ rot + self.origin)
+        return tuple(motor), tuple(driven)
+
+
+def _timed_edges(
+    rig: MultiRig, train: GearTrain, axes: RigAxes, timing: Mapping[int, np.ndarray]
+) -> tuple[dict[int, _TimedEdge], object]:
+    """Pares no circulares de ``timing`` (por conexión del tren) y una copia del ensamblaje en la
+    que los mecanismos de cada eje temporizado giran con la función de tiempo de su par."""
+    rep = representatives(train.axes)
+    edges: dict[int, _TimedEdge] = {}
+    timings: dict[int, object] = {}  # componente de la manivela -> función de la fase
+    for k, ratio in timing.items():
+        if not 0 <= k < len(rig.subs):
+            raise ValueError(f"no hay un mecanismo {k}")
+        ci = timed_connection(train, axes, k)
+        if ci is None:
+            raise ValueError(
+                f"el eje del mecanismo {k} no está unido directo al de entrada: hay que pedir "
+                "el tren con plan_rig_train(input_at=..., timed=...)"
+            )
+        if ci in edges:
+            raise ValueError(f"el eje del mecanismo {k} ya tiene su par no circular")
+        c = train.connections[ci]
+        ga, gb = c.gears
+        if c.a != rep[train.root]:  # el motor del par es el engranaje del lado de la entrada
+            ga, gb = gb, ga
+        dist = math.hypot(gb.x - ga.x, gb.y - ga.y)
+        pair = pair_from_ratio(ratio, dist, train.module, backlash=0.1 * train.module)
+        mirror = rig.subs[k].drive.ratio > 0.0
+        edges[ci] = _TimedEdge(pair, (ga.x, ga.y), math.atan2(gb.y - ga.y, gb.x - ga.x), mirror)
+        for kk, sub in enumerate(rig.subs):
+            if rep[kk] == rep[k]:  # los que comparten el eje giran juntos con la misma función
+                sign = 1.0 if sub.drive.ratio > 0.0 else -1.0
+                timings[sub.drive.comp] = lambda t, p=pair, sg=sign: (
+                    sg * p.phi_at(2.0 * math.pi * t)
+                )
+    timed_asm = copy.copy(rig.asm)
+    timed_asm.constraints = [
+        replace(c, timing=timings[c.comp]) if isinstance(c, Drive) and c.comp in timings else c
+        for c in rig.asm.constraints
+    ]
+    return edges, timed_asm
 
 
 def plan_input_train(
@@ -379,6 +463,8 @@ def _add_gear_train(
     profile: str = "straight",
     axle_specs: list[AxleSpec] | None = None,
     open_axles: bool = False,
+    timed: Mapping[int, _TimedEdge] | None = None,
+    phases: list[float] | None = None,
 ) -> None:
     n_steps = len(states)
     rotations = [gear_rotations(train, 2.0 * math.pi * k / n_steps) for k in range(n_steps)]
@@ -387,7 +473,10 @@ def _add_gear_train(
         row = []
         for gi, g in enumerate(c.gears):
             name = f"engranaje {ci + 1}.{gi + 1}"
-            shapes = tuple(outline(g, rotations[k][ci][gi], profile) for k in range(n_steps))
+            if timed and ci in timed and gi < 2:  # los dos engranajes del par no circular
+                shapes = timed[ci].shapes(phases or [k / n_steps for k in range(n_steps)])[gi]
+            else:
+                shapes = tuple(outline(g, rotations[k][ci][gi], profile) for k in range(n_steps))
             bodies.append(Body(name, shapes, gear_thickness))
             row.append(name)
         names.append(row)

@@ -13,6 +13,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 INPUT_SIDES = ("right", "left", None)
 
 
@@ -37,6 +39,13 @@ class ExportOptions:
     # pedirle al solver un extremo libre en todos los ejes (para las paredes): si no hay solución
     # cae a una sin esa condición y también sin el orden z del personaje, por eso va apagado
     free_axles: bool = False
+    # engranajes no circulares (§4.3): el mecanismo cuya manivela se mueve con la función de
+    # tiempo de un par que la une directo al eje de entrada, el perfil de velocidad (muestras
+    # del arco; ``None`` = que el marcador vaya parejo) y qué parte de la corrección se aplica
+    # (1 = toda; el par admite un cociente de velocidades de hasta 2,5)
+    timed_mechanism: int | None = None
+    timed_speed: tuple[float, ...] | None = None
+    timed_strength: float = 1.0
 
     def __post_init__(self) -> None:
         for name in ("scale_mm", "pin_diameter_mm", "thickness_mm", "min_wall_mm"):
@@ -53,6 +62,15 @@ class ExportOptions:
             raise ValueError("walls debe ser None, 'auto', 'bottom', 'top' o 'both'")
         if self.n_steps < 4:
             raise ValueError("n_steps tiene que ser al menos 4")
+        if self.timed_mechanism is not None:
+            if self.timed_mechanism < 0:
+                raise ValueError("timed_mechanism no puede ser negativo")
+            if self.input_side is None:
+                raise ValueError(
+                    "el par no circular necesita un eje de entrada propio (input_side)"
+                )
+        if not (math.isfinite(self.timed_strength) and 0.0 < self.timed_strength <= 1.0):
+            raise ValueError("timed_strength tiene que estar entre 0 y 1")
 
     def wall_sides(self) -> str | tuple[str, ...] | None:
         if self.walls == "both":
@@ -121,7 +139,15 @@ def export_rig(rig: Any, out_dir: str | Path, options: ExportOptions | None = No
             out, error=f'faltan dependencias ({exc}); instalá "mechchar[layers,export]"'
         )
     try:
-        train, axes = plan_input_train(rig, opts.input_side)
+        timing = None
+        if opts.timed_mechanism is not None:
+            from mechchar.core.noncircular import timing_for_mechanism
+
+            k = opts.timed_mechanism
+            speed = None if opts.timed_speed is None else np.asarray(opts.timed_speed, float)
+            ratio = timing_for_mechanism(rig, k, speed)
+            timing = {k: 1.0 + opts.timed_strength * (ratio - 1.0)}
+        train, axes = plan_input_train(rig, opts.input_side, timed=opts.timed_mechanism)
         res = solve_rig_layers(
             rig,
             train,
@@ -129,6 +155,7 @@ def export_rig(rig: Any, out_dir: str | Path, options: ExportOptions | None = No
             n_steps=opts.n_steps,
             gear_profile=opts.gear_profile,
             support_walls=opts.free_axles and opts.walls is not None,
+            timing=timing,
             **fabrication_kwargs(
                 opts.scale_mm,
                 pin_diameter_mm=opts.pin_diameter_mm,

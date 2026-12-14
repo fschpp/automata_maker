@@ -29,7 +29,7 @@ distancias y se absorbe la holgura con engranajes intermedios, que se colocan fu
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -310,6 +310,7 @@ def plan_train(
     intermediates: Mapping[tuple[int, int], int] | None = None,
     layer_pitch: float = 1.0,
     links: Sequence[tuple[int, int]] | None = None,
+    direct: Sequence[tuple[int, int]] = (),
 ) -> GearTrain:
     """Une todos los ejes al de entrada ``root`` con una red de engranajes (ver el módulo).
 
@@ -322,7 +323,12 @@ def plan_train(
     que tener la paridad que pide el sentido de giro, o ``ValueError``. Lo que no se logra
     (ejes demasiado juntos para el módulo, cadena que no cierra) queda en ``problems`` y la
     conexión no aparece en ``connections``. Los ejes que coinciden comparten un eje (``shared``)
-    y las conexiones se indexan por el primero de cada grupo."""
+    y las conexiones se indexan por el primero de cada grupo.
+
+    ``direct``: pares de ejes que se unen con dos engranajes iguales sin intermedios, de radio
+    primitivo la mitad de la distancia entre los ejes (engranan exactos a cualquier distancia): el
+    lugar de un par no circular. Piden sentidos opuestos (``ValueError`` si no) y tienen que ser
+    una conexión del árbol."""
     axes = tuple(axes)
     if not axes:
         raise ValueError("hace falta al menos un eje")
@@ -362,7 +368,8 @@ def plan_train(
                 raise ValueError(f"los ejes {a} y {b} coinciden: ya comparten el eje")
             mapped.append((index[rep[a]], index[rep[b]]))
         edges = oriented_tree(len(sub), mapped, index[rep[root]])
-    result = _plan_unique(sub, index[rep[root]], module, forced, layer_pitch, edges)
+    direct_set = {frozenset((index[rep[a]], index[rep[b]])) for a, b in direct}
+    result = _plan_unique(sub, index[rep[root]], module, forced, layer_pitch, edges, direct_set)
     connections = tuple(
         Connection(unique[c.a], unique[c.b], c.gears, c.layer, c.same_direction)
         for c in result.connections
@@ -373,6 +380,22 @@ def plan_train(
     )
 
 
+def _direct_pair(
+    pa: Axis, pb: Axis, z: int, placed: Mapping[int, list[Gear]], layer_pitch: float = 1.0
+) -> tuple[int, list[Gear]] | None:
+    """Dos engranajes iguales de ``z`` dientes en los ejes ``pa`` y ``pb`` (módulo = distancia/z,
+    así engranan exactos) en la primera capa donde no pisan a los ya puestos."""
+    dist = _distance(pa, pb)
+    for layer in range(MAX_LAYERS):
+        lz = layer * layer_pitch
+        a = Gear(pa.x, pa.y, z, dist / z, lz)
+        b = Gear(pb.x, pb.y, z, dist / z, lz)
+        others = placed.get(layer, [])
+        if _free_ends(a, b, others) and not _clash([a, b], others, {frozenset((0, 1))}):
+            return layer, [a, b]
+    return None
+
+
 def _plan_unique(
     axes: Sequence[Axis],
     root: int,
@@ -380,6 +403,7 @@ def _plan_unique(
     forced: Mapping[frozenset[int], int],
     layer_pitch: float,
     edges: Sequence[tuple[int, int]] | None = None,
+    direct: Collection[frozenset[int]] = frozenset(),
 ) -> GearTrain:
     """``plan_train`` para ejes todos en posiciones distintas."""
     axes = tuple(axes)
@@ -403,6 +427,22 @@ def _plan_unique(
     connections: list[Connection] = []
     for a, b in edges:
         same = axes[a].same_direction == axes[b].same_direction
+        if frozenset((a, b)) in direct:
+            if same:
+                raise ValueError(
+                    f"{axes[a].name!r} y {axes[b].name!r} piden girar igual: un par directo "
+                    "invierte el giro"
+                )
+            full = _direct_pair(axes[a], axes[b], z_end, placed)
+            if full is None:
+                problems.append(
+                    f"no se pudo unir {axes[a].name!r} con {axes[b].name!r} directo (se pisa)"
+                )
+                continue
+            layer, gears = full
+            placed.setdefault(layer, []).extend(gears)
+            connections.append(Connection(a, b, tuple(gears), layer, False))
+            continue
         k = forced.get(frozenset((a, b)))
         if k is not None:
             if k < 0 or (k % 2 == 1) != same:

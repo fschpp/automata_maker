@@ -91,6 +91,7 @@ def plan_rig_train(
     root: int = 0,
     state: np.ndarray | None = None,
     input_at: tuple[float, float] | None = None,
+    timed: int | None = None,
     **kwargs: object,
 ) -> tuple[GearTrain, RigAxes]:
     """Red de engranajes que une los ejes de ``rig`` al eje del mecanismo ``root``.
@@ -100,16 +101,48 @@ def plan_rig_train(
     sentido de giro de referencia. Sirve para sacar el eje de entrada de donde pasan las piezas.
     ``kwargs`` pasa a ``gearnet.plan_train`` (``module``, ``intermediates``, ``layer_pitch``);
     ``intermediates`` se indexa por mecanismo (el primero de cada grupo de ejes coincidentes).
-    Con un solo eje distinto no hay nada que conectar: el tren queda sin conexiones."""
+    Con un solo eje distinto no hay nada que conectar: el tren queda sin conexiones.
+
+    ``timed`` (requiere ``input_at``): índice de un mecanismo cuyo eje se une al de entrada con un
+    par de engranajes **sin intermedios**, el lugar de un par no circular (``noncircular``) que
+    le da su función de tiempo. Un par directo invierte el giro, así que el eje de entrada pasa a
+    girar al revés que ese mecanismo. Lanza ``ValueError`` si el tren no lo une directo."""
     ra = rig_axes(rig, state, root)
+    if timed is not None:
+        if input_at is None:
+            raise ValueError("timed necesita input_at: el par no circular sale del eje de entrada")
+        if not 0 <= timed < len(rig.subs):
+            raise ValueError(f"no hay un mecanismo {timed}")
     if input_at is not None:
         x, y = float(input_at[0]), float(input_at[1])
         if not (math.isfinite(x) and math.isfinite(y)):
             raise ValueError("input_at tiene que ser un punto finito")
-        # eje propio: gira como el mecanismo ``root`` y es el último (índice len(subs))
-        ra = RigAxes((*ra.axes, Axis("entrada", x, y, True)), len(ra.axes))
+        # eje propio: gira como el mecanismo ``root`` (o, con ``timed``, al revés que el
+        # mecanismo temporizado, para que el par que los une no necesite un intermedio)
+        same = True if timed is None else not ra.axes[ra.axis_of(timed)].same_direction
+        ra = RigAxes((*ra.axes, Axis("entrada", x, y, same)), len(ra.axes))
+    if timed is not None:
+        kwargs["direct"] = [(ra.root, ra.axis_of(timed))]
     train = plan_train(list(ra.axes), ra.root, **kwargs)  # type: ignore[arg-type]
+    if timed is not None and train.ok:
+        direct = timed_connection(train, ra, timed)
+        if direct is None:
+            raise ValueError(
+                f"el eje del mecanismo {timed} no queda unido directo al de entrada (sin "
+                "intermedios): el par no circular no puede ir ahí"
+            )
     return train, ra
+
+
+def timed_connection(train: GearTrain, ra: RigAxes, k: int) -> int | None:
+    """Índice en ``train.connections`` de la conexión directa (sin intermedios) entre el eje de
+    entrada y el del mecanismo ``k``, o ``None`` si no hay."""
+    root = representatives(ra.axes)[ra.root]
+    target = ra.axis_of(k)
+    for ci, c in enumerate(train.connections):
+        if {c.a, c.b} == {root, target} and c.intermediates == 0:
+            return ci
+    return None
 
 
 def axis_positions(ra: RigAxes) -> Sequence[tuple[float, float]]:
