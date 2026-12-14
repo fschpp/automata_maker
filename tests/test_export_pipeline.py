@@ -97,3 +97,18 @@ def test_a_single_leg_exports_fully_supported_with_no_warnings(leg_mechanism, tm
     assert rep.n_layers == 5 and rep.n_walls == 1 and rep.total_height_mm == pytest.approx(15.0)
     assert rep.manifest["support"]["unsupported"] == []
     assert (tmp_path / "piezas" / "pared_inferior.stl").exists()
+
+
+def test_the_window_exports_the_biped_with_a_timed_mechanism(biped_rig, tmp_path):  # noqa: F811
+    from tests import fakegtk
+
+    with fakegtk.installed():
+        from mechchar.ui import export_dialog
+
+        win = export_dialog.ExportWindow(None, rig=biped_rig)
+        assert win.timed.strings[1].startswith("1: ")
+        win.timed.set_selected(1)  # la corrección por defecto (40 %) entra en el par
+        win.start_export(str(tmp_path), threaded=False)
+    rep = win.last_report
+    assert rep.error is None, rep.error
+    assert rep.n_layers == 9 and (tmp_path / "manifiesto.json").exists()

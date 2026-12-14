@@ -25,6 +25,10 @@ WALL_CHOICES: tuple[tuple[str, str | None], ...] = (
 )
 
 
+NO_TIMING = "Ninguno (engranajes redondos)"
+TIMED_STRENGTH_PERCENT = 40.0  # lo que suele entrar en el par: corregir todo se pasa del límite
+
+
 def _spin(lo: float, hi: float, step: float, value: float) -> Gtk.SpinButton:
     spin = Gtk.SpinButton.new_with_range(lo, hi, step)
     spin.set_value(value)
@@ -57,6 +61,23 @@ class ExportWindow(Gtk.ApplicationWindow):
         self.rod.set_tooltip_text(
             "0 = eslabones impresos; más de 0 = varillas externas de ese diámetro"
         )
+        # engranajes no circulares (§4.3): un mecanismo cuya manivela va con la función de tiempo de
+        # un par unido directo al eje de entrada, y qué parte de la corrección se aplica
+        subs = getattr(rig, "subs", ())
+        self.timed = Gtk.DropDown.new_from_strings(
+            [NO_TIMING, *(f"{i + 1}: {getattr(sub, 'name', i)}" for i, sub in enumerate(subs))]
+        )
+        self.timed.set_tooltip_text(
+            "El mecanismo cuya manivela se mueve con engranajes no circulares, para que el "
+            "marcador recorra su curva con velocidad pareja. Necesita el eje de entrada propio."
+        )
+        self.timed.connect("notify::selected", self._on_timed_changed)
+        self.strength = _spin(10.0, 100.0, 5.0, TIMED_STRENGTH_PERCENT)
+        self.strength.set_tooltip_text(
+            "Qué parte de la corrección se aplica: el par solo admite un cociente de velocidades "
+            "de 0,4 a 2,5, y corregirlo todo suele pasarse"
+        )
+        self.strength.set_sensitive(False)
         grid = Gtk.Grid(column_spacing=8, row_spacing=4)
         rows = (
             ("Escala (mm por unidad)", self.scale),
@@ -65,6 +86,8 @@ class ExportWindow(Gtk.ApplicationWindow):
             ("Holgura de los agujeros (mm)", self.clearance),
             ("Altura de capa del laminador (mm)", self.layer_height),
             ("Varillas en lugar de eslabones: diámetro (mm)", self.rod),
+            ("Engranajes no circulares en el mecanismo", self.timed),
+            ("  Corrección aplicada (%)", self.strength),
         )
         for i, (text, widget) in enumerate(rows):
             grid.attach(Gtk.Label(label=text, xalign=0.0), 0, i, 1, 1)
@@ -112,6 +135,7 @@ class ExportWindow(Gtk.ApplicationWindow):
     def options(self) -> ExportOptions:
         """Las opciones que muestran los controles. Lanza ``ValueError`` si alguna no vale."""
         sel = int(self.walls.get_selected())
+        timed = int(self.timed.get_selected())
         return ExportOptions(
             scale_mm=self.scale.get_value(),
             pin_diameter_mm=self.pin.get_value(),
@@ -124,7 +148,13 @@ class ExportWindow(Gtk.ApplicationWindow):
             shaft_key="d" if self.keyed.get_active() else "round",
             walls=WALL_CHOICES[sel][1] if 0 <= sel < len(WALL_CHOICES) else None,
             single_piece=self.single.get_active(),
+            timed_mechanism=timed - 1 if timed > 0 else None,
+            timed_strength=self.strength.get_value() / 100.0,
         )
+
+    def _on_timed_changed(self, dropdown: Gtk.DropDown, _param: Any) -> None:
+        """La corrección solo cuenta si hay un mecanismo elegido."""
+        self.strength.set_sensitive(int(dropdown.get_selected()) > 0)
 
     # --- exportar -------------------------------------------------------------------------------
     def _on_export_clicked(self, _button: Gtk.Button) -> None:
