@@ -101,6 +101,10 @@ class ProjectState:
     # ``"left"`` o ``None`` (el eje de la pierna). Opcional: los proyectos anteriores no lo traen
     # y se abren con ``"right"``.
     input_side: str | None = "right"
+    # Opciones de «Exportar…» (``ExportOptions.to_dict()``). Opcional: los proyectos anteriores no
+    # las traen y se abren con las de siempre. Acá solo se comprueba que sea un diccionario; la
+    # ventana las valida al cargarlas.
+    export_options: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         if self.scene < 0:
@@ -120,6 +124,11 @@ class ProjectState:
         _finite(self.phases, "desfases")
         if self.input_side not in INPUT_SIDES:
             raise ValueError("el lado del eje de entrada tiene que ser 'right', 'left' o nada")
+        if self.export_options is not None and (
+            not isinstance(self.export_options, dict)
+            or not all(isinstance(k, str) for k in self.export_options)
+        ):
+            raise ValueError("las opciones de exportación tienen que ser un diccionario")
         names = [ov.name for ov in self.parts]
         if len(set(names)) != len(names):
             raise ValueError("hay dos cambios para la misma pieza")
@@ -145,6 +154,7 @@ class ProjectState:
             "marker": None if self.marker is None else self.marker.to_dict(),
             "parts": [ov.to_dict() for ov in self.parts],
             "input_side": self.input_side,
+            "export_options": self.export_options,
         }
 
     @classmethod
@@ -177,6 +187,7 @@ class ProjectState:
                 None if d.get("marker") is None else PointPick.from_dict(d["marker"]),
                 tuple(PartOverride.from_dict(ov) for ov in d.get("parts") or ()),
                 d.get("input_side", "right"),
+                d.get("export_options"),
             )
         except (KeyError, TypeError, AttributeError) as exc:
             raise ValueError(f"proyecto incompleto o mal formado ({exc!r})") from exc

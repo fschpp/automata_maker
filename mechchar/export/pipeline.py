@@ -9,7 +9,7 @@ un script o una prueba.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
@@ -71,6 +71,28 @@ class ExportOptions:
                 )
         if not (math.isfinite(self.timed_strength) and 0.0 < self.timed_strength <= 1.0):
             raise ValueError("timed_strength tiene que estar entre 0 y 1")
+
+    def to_dict(self) -> dict[str, Any]:
+        """Las opciones como un diccionario que se guarda en JSON (con el proyecto)."""
+        d = asdict(self)
+        if d["timed_speed"] is not None:
+            d["timed_speed"] = list(d["timed_speed"])
+        return d
+
+    @classmethod
+    def from_dict(cls, raw: Any) -> ExportOptions:
+        """Lo inverso de ``to_dict``. Ignora las claves que no conoce (un proyecto de una versión
+        más nueva) y lanza ``ValueError`` si algún valor no vale."""
+        if not isinstance(raw, dict):
+            raise ValueError("las opciones de exportación tienen que ser un diccionario")
+        known = {f.name for f in fields(cls)}
+        kw = {k: v for k, v in raw.items() if k in known}
+        if kw.get("timed_speed") is not None:
+            kw["timed_speed"] = tuple(float(v) for v in kw["timed_speed"])
+        try:
+            return cls(**kw)
+        except TypeError as exc:
+            raise ValueError(f"opciones de exportación mal formadas ({exc})") from exc
 
     def wall_sides(self) -> str | tuple[str, ...] | None:
         if self.walls == "both":

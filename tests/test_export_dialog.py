@@ -128,3 +128,30 @@ def test_timing_without_an_own_input_axis_is_refused_before_asking_for_the_folde
     win.timed.set_selected(0)  # sin temporizar, un rig sin eje de entrada propio vale
     win.export_button.emit("clicked")
     assert asked == [True]
+
+
+def test_the_window_opens_with_the_saved_options_and_reports_the_ones_it_uses(win_mod, monkeypatch):
+    saved = ExportOptions(
+        scale_mm=36.0, thickness_mm=4.0, walls="both", single_piece=True, rod_diameter_mm=2.0,
+        timed_mechanism=1, timed_strength=0.6, input_side="left",
+    )  # fmt: skip
+    seen = []
+    monkeypatch.setattr(
+        win_mod, "export_rig", lambda rig, folder, options: ExportReport(folder, n_files=1)
+    )
+    win = win_mod.ExportWindow(
+        None, rig=_Rig(), input_side="right", options=saved, on_options=seen.append
+    )
+    opts = win.options()
+    # los controles muestran lo guardado; el lado de la entrada lo manda la ventana principal
+    assert opts == ExportOptions(**{**saved.to_dict(), "input_side": "right"})
+    assert win.timed.get_selected() == 2 and win.strength.get_sensitive()
+    assert win.strength.get_value() == 60.0
+    win.scale.set_value(30.0)
+    win.start_export("/tmp/x", threaded=False)
+    assert seen == [win.options()] and seen[0].scale_mm == 30.0
+
+
+def test_a_saved_mechanism_that_the_rig_no_longer_has_falls_back_to_none(win_mod):
+    win = win_mod.ExportWindow(None, rig=_Rig(), options=ExportOptions(timed_mechanism=7))
+    assert win.timed.get_selected() == 0 and win.options().timed_mechanism is None

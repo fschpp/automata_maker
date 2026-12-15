@@ -180,3 +180,17 @@ def test_input_side_roundtrips_and_old_projects_default_to_the_right():
     assert ProjectState.from_dict(old).input_side == "right"
     with pytest.raises(ValueError):
         replace(base, input_side="up")
+
+
+def test_export_options_roundtrip_and_old_projects_have_none():
+    base = ProjectState(0, ((0.0, 0.0), (1.0, 0.0), (0.0, 1.0)))
+    assert base.export_options is None
+    opts = {"scale_mm": 36.0, "walls": "both", "timed_speed": [1.0, 0.9]}
+    st = replace(base, export_options=opts)
+    assert ProjectState.from_dict(st.to_dict()).export_options == opts
+    old = base.to_dict()
+    del old["export_options"]  # proyecto anterior a este campo
+    assert ProjectState.from_dict(old).export_options is None
+    for bad in ([1], "x", {1: 2}):
+        with pytest.raises(ValueError):
+            replace(base, export_options=bad)

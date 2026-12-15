@@ -7,11 +7,14 @@ La lógica está en ``export/pipeline.py`` (con sus tests); acá solo se arma la
 from __future__ import annotations
 
 import threading
+from collections.abc import Callable
 from typing import Any
 
 import gi
 
 gi.require_version("Gtk", "4.0")
+from dataclasses import replace  # noqa: E402
+
 from gi.repository import GLib, Gtk  # noqa: E402
 
 from mechchar.export.pipeline import ExportOptions, ExportReport, export_rig  # noqa: E402
@@ -36,15 +39,27 @@ def _spin(lo: float, hi: float, step: float, value: float) -> Gtk.SpinButton:
 
 
 class ExportWindow(Gtk.ApplicationWindow):
-    def __init__(self, app: Gtk.Application, rig: Any, input_side: str | None = "right") -> None:
+    def __init__(
+        self,
+        app: Gtk.Application,
+        rig: Any,
+        input_side: str | None = "right",
+        options: ExportOptions | None = None,
+        on_options: Callable[[ExportOptions], None] | None = None,
+    ) -> None:
         super().__init__(
             application=app, title="Exportar para imprimir", default_width=460, default_height=620
         )
         self.rig = rig
         self.busy = False
         self.last_report: ExportReport | None = None
-        d = ExportOptions(input_side=input_side)
+        # ``options``: las de la última vez (del proyecto); el lado de la entrada lo manda la
+        # ventana principal. ``on_options`` se llama con las que se usaron al exportar.
+        d = replace(options if options is not None else ExportOptions(), input_side=input_side)
+        if options is None:
+            d = replace(d, timed_strength=TIMED_STRENGTH_PERCENT / 100.0)
         self.input_side = input_side
+        self.on_options = on_options
 
         self.scale = _spin(5.0, 120.0, 1.0, d.scale_mm)
         self.scale.set_tooltip_text(
@@ -72,12 +87,14 @@ class ExportWindow(Gtk.ApplicationWindow):
             "marcador recorra su curva con velocidad pareja. Necesita el eje de entrada propio."
         )
         self.timed.connect("notify::selected", self._on_timed_changed)
-        self.strength = _spin(10.0, 100.0, 5.0, TIMED_STRENGTH_PERCENT)
+        self.strength = _spin(10.0, 100.0, 5.0, round(d.timed_strength * 100.0))
         self.strength.set_tooltip_text(
             "Qué parte de la corrección se aplica: el par solo admite un cociente de velocidades "
             "de 0,4 a 2,5, y corregirlo todo suele pasarse"
         )
-        self.strength.set_sensitive(False)
+        if d.timed_mechanism is not None and d.timed_mechanism + 1 < len(subs) + 1:
+            self.timed.set_selected(d.timed_mechanism + 1)
+        self.strength.set_sensitive(int(self.timed.get_selected()) > 0)
         grid = Gtk.Grid(column_spacing=8, row_spacing=4)
         rows = (
             ("Escala (mm por unidad)", self.scale),
@@ -188,6 +205,8 @@ class ExportWindow(Gtk.ApplicationWindow):
         except ValueError as exc:
             self.status.set_text(f"Opciones que no valen: {exc}")
             return
+        if self.on_options is not None:
+            self.on_options(options)
         self.busy = True
         self.export_button.set_sensitive(False)
         self.status.set_text(

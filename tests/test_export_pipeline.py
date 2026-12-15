@@ -112,3 +112,26 @@ def test_the_window_exports_the_biped_with_a_timed_mechanism(biped_rig, tmp_path
     rep = win.last_report
     assert rep.error is None, rep.error
     assert rep.n_layers == 9 and (tmp_path / "manifiesto.json").exists()
+
+
+# --- las opciones se guardan con el proyecto ----------------------------------------------------
+
+
+def test_the_options_survive_a_json_round_trip():
+    import json
+
+    opts = ExportOptions(
+        scale_mm=36.0, rod_diameter_mm=2.0, walls="both", timed_mechanism=1,
+        timed_speed=(1.2, 1.0, 0.8), timed_strength=0.5, single_piece=True,
+    )  # fmt: skip
+    back = ExportOptions.from_dict(json.loads(json.dumps(opts.to_dict())))
+    assert back == opts
+    assert ExportOptions.from_dict(ExportOptions().to_dict()) == ExportOptions()
+
+
+def test_from_dict_ignores_unknown_keys_and_rejects_bad_values():
+    assert ExportOptions.from_dict({"scale_mm": 40.0, "de_una_version_nueva": 1}).scale_mm == 40.0
+    assert ExportOptions.from_dict({}) == ExportOptions()
+    for bad in ({"scale_mm": -1.0}, {"walls": "left"}, {"scale_mm": "mucho"}, [], None):
+        with pytest.raises(ValueError):
+            ExportOptions.from_dict(bad)

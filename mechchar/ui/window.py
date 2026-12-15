@@ -51,6 +51,7 @@ from mechchar.db.motion_db import (  # noqa: E402
     make_candidate_source,
     suggest,
 )
+from mechchar.export.pipeline import ExportOptions  # noqa: E402
 from mechchar.optim.character_fit import CharacterFamily  # noqa: E402
 from mechchar.optim.curves import resample_closed  # noqa: E402
 from mechchar.optim.families import ALL_FAMILIES, family_by_name, fit_best  # noqa: E402
@@ -156,6 +157,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.active_leg: int | None = None  # mecanismo cuyo slider de desfase se movió último
         # Dónde va el eje de entrada de la red de engranajes: afuera de la figura (input_at).
         self.input_side: str | None = INPUT_SIDES[0][1]
+        # opciones de «Exportar…» de la última vez (se guardan en el proyecto)
+        self.export_options: ExportOptions | None = None
 
         self.canvas = Canvas()
         self.canvas.overlay = self._draw_scene
@@ -670,6 +673,19 @@ class MainWindow(Gtk.ApplicationWindow):
             fam.pose_for(result.params, result.variant),
         )  # fmt: skip
 
+    @staticmethod
+    def _load_export_options(raw: dict | None) -> ExportOptions | None:
+        """Las opciones guardadas en el proyecto, o ``None`` (las de siempre) si no valen."""
+        if raw is None:
+            return None
+        try:
+            return ExportOptions.from_dict(raw)
+        except ValueError:
+            return None
+
+    def _on_export_options(self, options: ExportOptions) -> None:
+        self.export_options = options
+
     def _on_open_export(self, _button: Gtk.Button) -> None:
         rig = self._export_rig()
         if rig is None:
@@ -683,8 +699,9 @@ class MainWindow(Gtk.ApplicationWindow):
         win = getattr(self, "_export_window", None)
         if win is None or not win.get_visible():
             win = self._export_window = ExportWindow(
-                self.get_application(), rig, self.input_side
-            )
+                self.get_application(), rig, self.input_side, self.export_options,
+                self._on_export_options,
+            )  # fmt: skip
         else:  # ya abierta: se queda con las opciones y toma el rig actual
             win.rig, win.input_side = rig, self.input_side
         win.present()
@@ -808,6 +825,7 @@ class MainWindow(Gtk.ApplicationWindow):
             marker,
             self.part_overrides if self.leg_families else (),
             self.input_side,
+            None if self.export_options is None else self.export_options.to_dict(),
         )
 
     def _commit(self, key: str | None = None) -> None:
@@ -877,6 +895,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self.box = self.box_editor.box
             self.box_clear.set_sensitive(self.box is not None)
             self._set_input_side(state.input_side)
+            self.export_options = self._load_export_options(state.export_options)
             if state.fit is None:
                 self.status.set_text("Estado restaurado.")
                 self._request_suggestions()
