@@ -3,7 +3,7 @@ capas sin colisión (el paper descarta los candidatos que no caben y pasa al sig
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -65,3 +65,56 @@ def choose_buildable(
             return Choice(result, True, tuple(rejected))
         rejected.append(result)
     return Choice(ordered[0], False, tuple(ordered))
+
+
+EXTRA_STARTS = 12  # puntos de partida que se refinan por familia cuando hace falta buscar más
+
+
+def _same_fit(a: Any, b: Any) -> bool:
+    """Dos ajustes que son el mismo mínimo (misma familia, variante y error)."""
+    return (
+        getattr(a, "family", None) == getattr(b, "family", None)
+        and getattr(a, "variant", None) == getattr(b, "variant", None)
+        and abs(a.rms - b.rms) <= 5e-4 * max(a.rms, b.rms)
+    )
+
+
+def search_buildable(
+    first: Choice | None,
+    candidates: Iterable[Any],
+    build_rig: Callable[[Any], Any],
+    options: ExportOptions | None = None,
+) -> Choice | None:
+    """Mejora ``first`` (lo que dio ``choose_buildable``) con más ajustes cuando el de menor
+    error no se pudo fabricar: el paper pasa al siguiente candidato en vez de rendirse con la
+    familia entera, y el mejor mínimo local de una familia es solo uno de varios.
+
+    ``candidates`` es un iterable (conviene un generador: se consume de a uno y se deja de pedir
+    cuando se corta) de ajustes con ``rms``. Se mira cada uno en el orden en que llega:
+    los que no mejoran al mejor fabricable que ya hay (``rms`` mayor o igual) y los repetidos se
+    saltean sin armar capas, que es lo caro. Devuelve el fabricable de menor error con los
+    descartados de menor error que él en ``rejected``; si ninguno se puede fabricar, ``first``
+    sin cambios. Si el de menor error de ``first`` ya se podía fabricar, no consume nada."""
+    if first is None or (first.buildable and not first.rejected):
+        return first
+    best = first.result if first.buildable else None
+    rejected = list(first.rejected)
+    known = [first.result, *first.rejected]
+    for cand in candidates:
+        if best is not None and cand.rms >= best.rms:
+            continue
+        if any(_same_fit(cand, k) for k in known):
+            continue
+        known.append(cand)
+        try:
+            rig = build_rig(cand)
+        except ValueError:
+            rig = None
+        if rig is not None and layer_error(rig, options) is None:
+            best = cand
+        else:
+            rejected.append(cand)
+    if best is None:
+        return first
+    lower = sorted((r for r in rejected if r.rms < best.rms), key=lambda r: r.rms)
+    return Choice(best, True, tuple(lower))

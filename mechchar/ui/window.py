@@ -53,7 +53,12 @@ from mechchar.db.motion_db import (  # noqa: E402
     make_candidate_source,
     suggest,
 )
-from mechchar.export.buildable import Choice, choose_buildable  # noqa: E402
+from mechchar.export.buildable import (  # noqa: E402
+    EXTRA_STARTS,
+    Choice,
+    choose_buildable,
+    search_buildable,
+)
 from mechchar.export.pipeline import ExportOptions  # noqa: E402
 from mechchar.optim.character_fit import CharacterFamily  # noqa: E402
 from mechchar.optim.curves import resample_closed  # noqa: E402
@@ -62,6 +67,7 @@ from mechchar.optim.fitcore import (  # noqa: E402
     FitResult,
     Throttle,
     Variant,
+    iter_refined,
     refine_from,
     trace_curve_generic,
 )
@@ -497,6 +503,25 @@ class MainWindow(Gtk.ApplicationWindow):
             progress("comprobando que se pueda fabricar", target)
             build_rig, options = context
             choice = choose_buildable(results, build_rig, options)
+            if choice is not None and choice.rejected:
+                # el mejor de alguna familia no se puede fabricar: se prueban más mínimos de esas
+                # familias (los más prometedores primero) en vez de descartarlas enteras
+                progress("buscando un mecanismo que se pueda fabricar", target)
+                lowest: dict[str, float] = {}
+                for r in choice.rejected:
+                    lowest[r.family] = min(r.rms, lowest.get(r.family, r.rms))
+                order = sorted(
+                    ((k, fam) for k, fam in enumerate(legs) if fam.name in lowest),
+                    key=lambda kf: lowest[kf[1].name],
+                )
+                extra = (
+                    r
+                    for k, fam in order
+                    for r in iter_refined(
+                        target, fam, seed=k, n_refine=EXTRA_STARTS, on_progress=progress
+                    )  # type: ignore[arg-type]
+                )
+                choice = search_buildable(choice, extra, build_rig, options)
             if choice is None:
                 return None
             self._choices[id(choice.result)] = choice
@@ -570,9 +595,13 @@ class MainWindow(Gtk.ApplicationWindow):
             return " Ojo: ningún mecanismo ajustado se puede fabricar (no hay capas posibles)."
         if not choice.rejected:
             return ""
+        best_of: dict[str, Any] = {}
+        for r in choice.rejected:  # el de menor error de cada familia
+            if r.family not in best_of or r.rms < best_of[r.family].rms:
+                best_of[r.family] = r
         skipped = ", ".join(
             f"{FAMILY_LABELS.get(r.family, r.family)} {r.rms_rel * 100:.1f} %"
-            for r in choice.rejected
+            for r in sorted(best_of.values(), key=lambda r: r.rms)
         )
         return f" Se descartó por no poder fabricarse: {skipped}."
 

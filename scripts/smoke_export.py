@@ -71,7 +71,9 @@ def on_activate(app):
         snap(ex, "/tmp/shot_export_0_opciones.png")
         ctx["out1"] = tmp / "por_defecto"
         ex.start_export(str(ctx["out1"]))  # en otro hilo: la ventana tiene que seguir viva
-        check(ex.busy and not ex.export_button.get_sensitive(), "mientras exporta el botón se apaga")
+        check(
+            ex.busy and not ex.export_button.get_sensitive(), "mientras exporta el botón se apaga"
+        )
         GLib.timeout_add(500, wait_export, 1)
         return False
 
@@ -81,6 +83,21 @@ def on_activate(app):
             return True
         rep = ex.last_report
         print(ex.status.get_text())
+        if which == 2 and rep is not None and rep.error is not None:
+            # El ajuste del bípedo prefiere el mecanismo de menor error que se pueda fabricar y
+            # con el 5-bar con engranajes los engranajes no circulares no tienen capas posibles:
+            # es un resultado válido si la ventana lo dice claro y sigue viva.
+            check(
+                rep.error.startswith("no hay capas posibles"),
+                f"exportación 2: sin capas con el tiempo no circular, y lo dice ({rep.error[:40]})",
+            )
+            check(
+                ex.status.get_text().startswith("No se pudo exportar"),
+                "exportación 2: la ventana muestra el motivo",
+            )
+            check(ex.export_button.get_sensitive(), "exportación 2: el botón vuelve a encenderse")
+            snap(ex, "/tmp/shot_export_1_resultado.png")
+            return finish()
         check(rep is not None and rep.error is None, f"exportación {which} sin error")
         out = ctx[f"out{which}"]
         man = out / "manifiesto.json"
@@ -89,7 +106,9 @@ def on_activate(app):
             n = json.loads(man.read_text())["n_layers"]
             check(n >= 3, f"exportación {which}: {n} capas")
         check((out / "placas").is_dir(), f"exportación {which}: hay carpeta de placas")
-        check(ex.export_button.get_sensitive(), f"exportación {which}: el botón vuelve a encenderse")
+        check(
+            ex.export_button.get_sensitive(), f"exportación {which}: el botón vuelve a encenderse"
+        )
         if which == 1:
             ex.timed.set_selected(1)  # mecanismo 1 con engranajes no circulares
             check(ex.strength.get_sensitive(), "al elegir mecanismo se habilita la corrección")

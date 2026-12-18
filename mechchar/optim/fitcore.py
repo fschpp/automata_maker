@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import math
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -82,9 +82,7 @@ class Family(Protocol):
     n_params: int
     n_compact: int  # cantidad de residuos de compacidad
 
-    def sample_local(
-        self, rng: np.random.Generator, k: int, n: int
-    ) -> LocalSample | None: ...
+    def sample_local(self, rng: np.random.Generator, k: int, n: int) -> LocalSample | None: ...
 
     def assemble(
         self, shape: np.ndarray, variant: Variant, scale: float, phi: float, origin: np.ndarray
@@ -201,9 +199,7 @@ def curve_and_jacobian_finite_differences(
 # --- objetivo sin correspondencia ----------------------------------------------------------------
 
 
-def closest_on_polyline(
-    q: np.ndarray, v: np.ndarray
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def closest_on_polyline(q: np.ndarray, v: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Segmento más cercano de la poligonal cerrada ``v`` (M, 2) para cada punto de ``q`` (m, 2).
 
     Devuelve (índice del segmento, parámetro λ ∈ [0, 1] del pie, normal unitaria del segmento)."""
@@ -301,8 +297,12 @@ def rank_aligned(
             origin = center - np.array([c_ * fc[0] - s_ * fc[1], s_ * fc[0] + c_ * fc[1]])
             out.append(
                 Aligned(
-                    int(compact_idx[idx]), float(f[idx]), float(phi[idx]), origin,
-                    float(cost[idx]), pts[idx],
+                    int(compact_idx[idx]),
+                    float(f[idx]),
+                    float(phi[idx]),
+                    origin,
+                    float(cost[idx]),
+                    pts[idx],
                 )
             )
     return out
@@ -429,6 +429,45 @@ def random_candidates(
     return [Candidate(p0, v, cost / size, curve) for cost, p0, v, curve in pool[:n_keep]]
 
 
+def iter_refined(
+    target: np.ndarray,
+    family: Family,
+    *,
+    n: int = 48,
+    n_candidates: int = 16000,
+    n_refine: int = 2,
+    max_nfev: int = 25,
+    n_dense: int = 180,
+    seed: int = 0,
+    on_progress: ProgressFn | None = None,
+    candidate_source: CandidateSource | None = None,
+) -> Iterator[FitResult]:
+    """Refina de a uno los ``n_refine`` mejores puntos de partida de ``family`` y entrega el
+    resultado de cada uno (los que no se pueden recorrer se saltean), sin ordenar.
+
+    Es lo que recorre ``fit`` para quedarse con el mejor; entregarlos de a uno permite pedir
+    más puntos de partida y dejar de refinar cuando ya no hace falta (ver
+    ``export/buildable.search_buildable``). Con el mismo ``seed`` y ``n_refine`` da los mismos
+    resultados que ``fit``. Los puntos de partida se eligen por su error inicial, no por el
+    final: un ``n_refine`` mayor puede cambiar cuáles son (no es un prefijo)."""
+    y = resample_closed(target, n)
+    y_dense = resample_closed(target, n_dense)
+    size = bbox_diag(y)
+    rng = np.random.default_rng(seed)
+    starts = candidate_source(family, y, n_refine) if candidate_source is not None else []
+    if not starts:
+        starts = family.candidates(y, n, n_candidates, n_refine, rng)
+    if starts and on_progress is not None:
+        on_progress(f"{family.name}: candidato inicial", starts[0].curve)
+    for c in starts:
+        p = refine(family, c.p0, c.variant, y, y_dense, n, max_nfev, on_progress, family.name)
+        curve = trace_curve_generic(_builder(family, c.variant), p, n_dense)
+        if curve is None:
+            continue
+        rms = chamfer_rms(curve, y_dense)
+        yield FitResult(family.name, p, c.variant, rms, rms / size, curve, c.rel_error)
+
+
 def fit(
     target: np.ndarray,
     families: Sequence[Family],
@@ -449,25 +488,15 @@ def fit(
 
     Devuelve None si ninguna familia produce un mecanismo válido. ``on_progress(etiqueta, curva)``
     recibe la curva del candidato inicial y luego la de cada evaluación del refinamiento."""
-    y = resample_closed(target, n)
-    y_dense = resample_closed(target, n_dense)
-    size = bbox_diag(y)
     best: FitResult | None = None
     for fi, fam in enumerate(families):
-        rng = np.random.default_rng(seed + fi)
-        starts = candidate_source(fam, y, n_refine) if candidate_source is not None else []
-        if not starts:
-            starts = fam.candidates(y, n, n_candidates, n_refine, rng)
-        if starts and on_progress is not None:
-            on_progress(f"{fam.name}: candidato inicial", starts[0].curve)
-        for c in starts:
-            p = refine(fam, c.p0, c.variant, y, y_dense, n, max_nfev, on_progress, fam.name)
-            curve = trace_curve_generic(_builder(fam, c.variant), p, n_dense)
-            if curve is None:
-                continue
-            rms = chamfer_rms(curve, y_dense)
-            if best is None or rms < best.rms:
-                best = FitResult(fam.name, p, c.variant, rms, rms / size, curve, c.rel_error)
+        for result in iter_refined(
+            target, fam, n=n, n_candidates=n_candidates, n_refine=n_refine, max_nfev=max_nfev,
+            n_dense=n_dense, seed=seed + fi, on_progress=on_progress,
+            candidate_source=candidate_source,
+        ):  # fmt: skip
+            if best is None or result.rms < best.rms:
+                best = result
     return best
 
 
