@@ -11,6 +11,7 @@ por continuación (pasos chicos desde la pose actual) para no saltar a otra rama
 
 from __future__ import annotations
 
+import copy
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -146,6 +147,26 @@ class MultiRig:
         return np.vstack(pts)
 
     # --- desfase ----------------------------------------------------------------------------
+    def start_state(self) -> np.ndarray:
+        """Pose en t = 0 con los desfases **actuales**.
+
+        ``state0`` es la pose sin desfases: tras ``set_phase`` ya no cumple las restricciones y
+        recorrer el ciclo desde ahí puede no converger o caer en otra rama. Se llega por
+        continuación desde ``state0`` sobre una copia, sin tocar este rig (la ventana lo anima
+        mientras otro hilo exporta). Lanza ``ValueError`` si no se puede."""
+        phases = self.phases
+        if not any(phases):
+            return self.state0
+        probe = copy.deepcopy(self)
+        for sub in probe.subs:
+            sub.apply_phase(0.0)
+        state = probe.state0
+        for k, phase in enumerate(phases):
+            state, ok = probe.set_phase(k, phase, state, 0.0)
+            if not ok:
+                raise ValueError(f"no se puede armar la pose inicial con los desfases {phases}")
+        return state
+
     def set_phase(
         self, k: int, phase: float, state: np.ndarray, t: float = 0.0
     ) -> tuple[np.ndarray, bool]:

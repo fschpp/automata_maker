@@ -197,7 +197,7 @@ def build_layer_problem(
         if train is None or axes is None:
             raise ValueError("el tiempo no circular necesita la red de engranajes")
         timed, asm = _timed_edges(rig, train, axes, timing)
-    cyc = asm.trace_cycle(rig.state0, fine)
+    cyc = asm.trace_cycle(rig.start_state(), fine)
     if not cyc.ok:
         raise ValueError(f"no se pudo recorrer el ciclo del rig: {cyc.reason}")
     picks = [round(k * fine / n_steps) % fine for k in range(n_steps)]

@@ -45,11 +45,13 @@ def fake_rig(placements, character=None, five_bar=False):
                         drive.offset, 0, (0.0, 0.0))
         )  # fmt: skip
         states.append(s)
+    state0 = np.concatenate(states)
     return SimpleNamespace(
         character=character,
         n_char=len(character.parts),
         asm=asm,
-        state0=np.concatenate(states),
+        state0=state0,
+        start_state=lambda: state0,
         subs=subs,
     )
 

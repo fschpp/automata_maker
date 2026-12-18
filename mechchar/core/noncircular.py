@@ -137,7 +137,7 @@ def marker_curve(rig, k: int, n: int = 360) -> np.ndarray:
     """Curva que dibuja el marcador del mecanismo ``k`` del ``MultiRig`` ``rig`` en un ciclo, con
     ``n`` puntos a ángulos de manivela parejos. Lanza ``ValueError`` si el ciclo no se puede
     recorrer."""
-    cyc = rig.asm.trace_cycle(rig.state0, n)
+    cyc = rig.asm.trace_cycle(rig.start_state(), n)
     if not cyc.ok:
         raise ValueError(f"no se pudo recorrer el ciclo: {cyc.reason}")
     return np.array([rig.marker_world(s, k) for s in cyc.states])

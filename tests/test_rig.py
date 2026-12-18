@@ -216,3 +216,18 @@ def test_single_rig_wraps_one_fitted_mechanism_with_the_character(leg_mechanism)
             return None
 
     assert single_rig(leg_character(), NoBuild(), p, variant, LEG_ATTACH, LEG_MARKER) is None
+
+
+def test_start_state_satisfies_the_constraints_with_the_current_phases(rig):
+    _, ok = rig.set_phase(1, 0.5, rig.state0, 0.0)
+    assert ok
+    # state0 es la pose sin desfases: ya no vale con la marcha alternada
+    assert np.max(np.abs(rig.asm.residual(rig.state0, 0.0))) > 1e-3
+    start = rig.start_state()
+    assert np.max(np.abs(rig.asm.residual(start, 0.0))) < 1e-6
+    assert rig.phases == [0.0, 0.5]
+
+
+def test_the_cycle_can_be_traced_from_the_start_state_after_a_phase_shift(rig):
+    rig.set_phase(1, 0.5, rig.state0, 0.0)
+    assert rig.asm.trace_cycle(rig.start_state(), 360).ok

@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import os
 import threading
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from dataclasses import replace
 from typing import Any
 
 import gi
@@ -30,9 +31,10 @@ from mechchar.core.character import (  # noqa: E402
     prefix_pose,
 )
 from mechchar.core.gearedit import GearNetModel  # noqa: E402
+from mechchar.core.gearlink import plan_rig_train  # noqa: E402
 from mechchar.core.gearnet import describe_train  # noqa: E402
 from mechchar.core.kinematics import ReachReport, reach_report  # noqa: E402
-from mechchar.core.layerbuild import plan_input_train  # noqa: E402
+from mechchar.core.layerbuild import free_input_point, plan_input_train  # noqa: E402
 from mechchar.core.playback import Playback  # noqa: E402
 from mechchar.core.project import (  # noqa: E402
     FitRecord,
@@ -51,10 +53,11 @@ from mechchar.db.motion_db import (  # noqa: E402
     make_candidate_source,
     suggest,
 )
+from mechchar.export.buildable import Choice, choose_buildable  # noqa: E402
 from mechchar.export.pipeline import ExportOptions  # noqa: E402
 from mechchar.optim.character_fit import CharacterFamily  # noqa: E402
 from mechchar.optim.curves import resample_closed  # noqa: E402
-from mechchar.optim.families import ALL_FAMILIES, family_by_name, fit_best  # noqa: E402
+from mechchar.optim.families import ALL_FAMILIES, family_by_name, fit_best, fit_each  # noqa: E402
 from mechchar.optim.fitcore import (  # noqa: E402
     FitResult,
     Throttle,
@@ -173,6 +176,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.picker.on_pick = self._on_point_picked
         self.picker.on_miss = self._on_pick_miss
 
+        self._choices: dict[int, Choice] = {}  # ajuste -> qué se descartó al fabricarlo
+        self._entry_cache: tuple[MultiRig, str, tuple[float, float]] | None = None
         self.runner = LatestJobRunner(
             self._fit_work,
             lambda _item, result, error: GLib.idle_add(self._on_fit_done, result, error),
@@ -478,17 +483,24 @@ class MainWindow(Gtk.ApplicationWindow):
 
     # --- ajuste --------------------------------------------------------
     def _fit_work(
-        self, item: tuple[np.ndarray, Suggestion | None, GearBox | None]
+        self, item: tuple[np.ndarray, Suggestion | None, GearBox | None, Any]
     ) -> FitResult | None:
         """Hilo de trabajo: ajuste completo, o refinamiento del candidato elegido."""
-        target, chosen, box = item
+        target, chosen, box, context = item
         progress = Throttle(self._post_progress)
         if chosen is not None:
             fam = box_families((family_by_name(chosen.family),), box)[0]
             return refine_from(fam, chosen.p0, chosen.variant, target, on_progress=progress)
         if self.leg_families:  # el personaje entra en la simulación; no usa la base de movimientos
             legs = box_families(self.leg_families, box)
-            return fit_best(target, legs, on_progress=progress)  # type: ignore[arg-type]
+            results = fit_each(target, legs, on_progress=progress)  # type: ignore[arg-type]
+            progress("comprobando que se pueda fabricar", target)
+            build_rig, options = context
+            choice = choose_buildable(results, build_rig, options)
+            if choice is None:
+                return None
+            self._choices[id(choice.result)] = choice
+            return choice.result
         source = make_candidate_source(self.dbs) if self.dbs else None
         families = box_families(ALL_FAMILIES, box)
         return fit_best(target, families, on_progress=progress, candidate_source=source)
@@ -509,7 +521,60 @@ class MainWindow(Gtk.ApplicationWindow):
         self.status.set_text(f"Ajustando {what}… (unos segundos)")
         self.progress = None
         self._fit_box = self.box  # la caja con la que se pidió; dibujarla de nuevo no la cambia
-        self.runner.submit((self.editor.curve(per_segment=24), chosen, self.box))
+        self._choices = {}
+        self.runner.submit(
+            (self.editor.curve(per_segment=24), chosen, self.box, self._build_context())
+        )
+
+    def _build_context(self) -> tuple[Callable[[FitResult], MultiRig | None], ExportOptions]:
+        """Foto de lo que hace falta para armar el rig de un ajuste desde el hilo de trabajo."""
+        biped, spec, attach, marker = self.biped, self.spec, self.attach_ref, self.marker_ref
+        overrides, families = self.part_overrides, self.leg_families
+        options = replace(self.export_options or ExportOptions(), input_side=self.input_side)
+
+        def build_rig(result: FitResult) -> MultiRig | None:
+            fam = next(f for f in families if f.name == result.family)
+            pose = fam.pose_for(result.params, result.variant)
+            if not biped:
+                return single_rig(
+                    spec.factory(overrides), fam.base, result.params, result.variant,
+                    attach, marker, spec.key, pose,
+                )  # fmt: skip
+            specs = []
+            for prefix in LEG_PREFIXES:
+                built = fam.base.build(result.params, result.variant)
+                mech = fam.base.to_mechanism(result.params, result.variant)
+                if built is None or mech is None:
+                    return None
+                leg_attach, leg_marker = leg_refs(prefix, attach, marker)
+                leg_pose = prefix_pose(pose, prefix) if pose is not None else None
+                specs.append(
+                    SubSpec(prefix + "leg", built, mech, leg_attach, leg_marker, leg_pose)
+                )
+            rig = MultiRig(biped_character(overrides), specs)
+            state = rig.state0
+            for k, phase in enumerate(GAIT_PHASES[: len(rig.subs)]):
+                state, ok = rig.set_phase(k, phase, state, 0.0)
+                if not ok:
+                    return None
+            return rig
+
+        return build_rig, options
+
+    @staticmethod
+    def _buildable_note(choice: Choice | None) -> str:
+        """Aviso sobre la fabricación del ajuste elegido (vacío si era el de menor error)."""
+        if choice is None:
+            return ""
+        if not choice.buildable:
+            return " Ojo: ningún mecanismo ajustado se puede fabricar (no hay capas posibles)."
+        if not choice.rejected:
+            return ""
+        skipped = ", ".join(
+            f"{FAMILY_LABELS.get(r.family, r.family)} {r.rms_rel * 100:.1f} %"
+            for r in choice.rejected
+        )
+        return f" Se descartó por no poder fabricarse: {skipped}."
 
     def _post_progress(self, label: str, curve: np.ndarray) -> None:
         """Llamado desde el hilo de trabajo: pasa la curva en evaluación al hilo principal."""
@@ -551,11 +616,11 @@ class MainWindow(Gtk.ApplicationWindow):
             return False
         self._show_result(result, fb)
         pct = result.rms_rel * 100
-        note = ""
+        note = self._buildable_note(self._choices.get(id(result)))
         box = self._fit_box
         if box is not None and self.mech_bounds is not None:
             out = box.worst_overshoot(self.mech_bounds)
-            note = (
+            note += (
                 " Cabe en la caja." if out <= box.slack
                 else f" Se sale de la caja por {out:.2f}: probá con una caja más grande."
             )
@@ -1251,11 +1316,23 @@ class MainWindow(Gtk.ApplicationWindow):
             lines.append(f'<span foreground="{color}">{esc(text)}</span>')
         self.props.set_markup("\n".join(lines))
 
+    def _entry_point(self, rig: MultiRig) -> tuple[float, float] | None:
+        """Dónde va el eje de entrada propio. Se guarda por (rig, lado): buscarlo recorre el
+        ciclo entero (~1 s) y no depende de los desfases, que solo corren cada pierna en el
+        tiempo; sin esto mover un slider congelaba la ventana."""
+        if self.input_side is None:
+            return None
+        cached = self._entry_cache
+        if cached is None or cached[0] is not rig or cached[1] != self.input_side:
+            point = free_input_point(rig, side=self.input_side)
+            cached = self._entry_cache = (rig, self.input_side, point)
+        return cached[2]
+
     def _train_summary(self, rig: MultiRig) -> tuple[str, bool]:
         """Estado del tren de engranajes que une los ejes de entrada de los mecanismos del rig,
         con el eje de entrada propio afuera de la figura según ``self.input_side``."""
         try:
-            train, axes = plan_input_train(rig, self.input_side, state=rig.state0)
+            train, axes = plan_rig_train(rig, input_at=self._entry_point(rig), state=rig.state0)
         except ValueError as exc:
             return f"No se pudo armar la red de engranajes: {exc}", False
         text, ok = describe_train(train)
