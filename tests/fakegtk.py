@@ -50,6 +50,10 @@ class Widget:
     def queue_draw(self):
         self.draws += 1
 
+    def add_controller(self, c):
+        self._controllers = getattr(self, "_controllers", [])
+        self._controllers.append(c)
+
     def set_vexpand(self, v): ...
     def set_hexpand(self, v): ...
     def set_margin_start(self, v): ...
@@ -216,10 +220,22 @@ class ScrolledWindow(Widget):
 
 
 class DrawingArea(Widget):
+    size = (300, 150)  # lo que daría la asignación real
+
     def set_content_height(self, n): ...
+
+    def get_width(self):
+        return self.size[0]
+
+    def get_height(self):
+        return self.size[1]
 
     def set_draw_func(self, f):
         self.draw_func = f
+
+
+class GestureDrag(Widget):
+    def set_button(self, b): ...
 
 
 class ApplicationWindow(Widget):
@@ -300,6 +316,7 @@ def installed():
         Grid=Grid,
         ScrolledWindow=ScrolledWindow,
         DrawingArea=DrawingArea,
+        GestureDrag=GestureDrag,
         Orientation=Orientation,
         PolicyType=PolicyType,
         Widget=Widget,

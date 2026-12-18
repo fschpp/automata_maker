@@ -17,7 +17,9 @@ from dataclasses import replace  # noqa: E402
 
 from gi.repository import GLib, Gtk  # noqa: E402
 
+from mechchar.core.noncircular import marker_curve  # noqa: E402
 from mechchar.export.pipeline import ExportOptions, ExportReport, export_rig  # noqa: E402
+from mechchar.ui.speed_editor import PRESET_NAMES, SpeedEditor  # noqa: E402
 
 WALL_CHOICES: tuple[tuple[str, str | None], ...] = (
     ("Sin paredes de soporte", None),
@@ -48,7 +50,7 @@ class ExportWindow(Gtk.ApplicationWindow):
         on_options: Callable[[ExportOptions], None] | None = None,
     ) -> None:
         super().__init__(
-            application=app, title="Exportar para imprimir", default_width=460, default_height=620
+            application=app, title="Exportar para imprimir", default_width=480, default_height=800
         )
         self.rig = rig
         self.busy = False
@@ -86,7 +88,6 @@ class ExportWindow(Gtk.ApplicationWindow):
             "El mecanismo cuya manivela se mueve con engranajes no circulares, para que el "
             "marcador recorra su curva con velocidad pareja. Necesita el eje de entrada propio."
         )
-        self.timed.connect("notify::selected", self._on_timed_changed)
         self.strength = _spin(10.0, 100.0, 5.0, round(d.timed_strength * 100.0))
         self.strength.set_tooltip_text(
             "Qué parte de la corrección se aplica: el par solo admite un cociente de velocidades "
@@ -95,6 +96,32 @@ class ExportWindow(Gtk.ApplicationWindow):
         if d.timed_mechanism is not None and d.timed_mechanism + 1 < len(subs) + 1:
             self.timed.set_selected(d.timed_mechanism + 1)
         self.strength.set_sensitive(int(self.timed.get_selected()) > 0)
+        # perfil de velocidad del marcador (solo cuenta con un mecanismo elegido)
+        self.speed = SpeedEditor()
+        self.speed.strength = d.timed_strength
+        self.speed.set_values(d.timed_speed)
+        self.speed.on_change = self._on_speed_changed
+        self._syncing = False
+        self.speed_preset = Gtk.DropDown.new_from_strings(list(PRESET_NAMES))
+        self.speed_preset.set_selected(self.speed.preset_index())
+        self.speed_preset.connect("notify::selected", self._on_speed_preset)
+        self.speed_area = Gtk.DrawingArea()
+        self.speed_area.set_content_height(150)
+        self.speed_area.set_hexpand(True)
+        self.speed_area.set_draw_func(self._draw_speed)
+        self.speed_area.set_tooltip_text(
+            "Velocidad del marcador a lo largo de su curva (1× = pareja); el arco empieza donde "
+            "la manivela está en 0°. Arrastrá los puntos hacia arriba o abajo."
+        )
+        drag = Gtk.GestureDrag()
+        drag.connect("drag-begin", self._on_speed_drag_begin)
+        drag.connect("drag-update", self._on_speed_drag_update)
+        drag.connect("drag-end", self._on_speed_drag_end)
+        self.speed_area.add_controller(drag)
+        self.speed_info = Gtk.Label(label="", xalign=0.0, wrap=True)
+        self._drag_origin = (0.0, 0.0)
+        self._curve_error = ""
+        self.strength.connect("value-changed", self._on_strength_changed)
         grid = Gtk.Grid(column_spacing=8, row_spacing=4)
         rows = (
             ("Escala (mm por unidad)", self.scale),
@@ -109,6 +136,19 @@ class ExportWindow(Gtk.ApplicationWindow):
         for i, (text, widget) in enumerate(rows):
             grid.attach(Gtk.Label(label=text, xalign=0.0), 0, i, 1, 1)
             grid.attach(widget, 1, i, 1, 1)
+
+        speed_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        for w in (
+            Gtk.Label(
+                label="Perfil de velocidad del marcador (con engranajes no circulares)", xalign=0.0
+            ),
+            self.speed_preset,
+            self.speed_area,
+            self.speed_info,
+        ):
+            speed_box.append(w)
+        self._update_speed_state()
+        self.timed.connect("notify::selected", self._on_timed_changed)
 
         self.walls = Gtk.DropDown.new_from_strings([t for t, _ in WALL_CHOICES])
         self.walls.set_selected(next(k for k, (_t, v) in enumerate(WALL_CHOICES) if v == d.walls))
@@ -136,6 +176,7 @@ class ExportWindow(Gtk.ApplicationWindow):
             getattr(panel, f"set_margin_{margin}")(10)
         for w in (
             grid,
+            speed_box,
             self.walls,
             self.hex_end,
             self.keyed,
@@ -166,12 +207,73 @@ class ExportWindow(Gtk.ApplicationWindow):
             walls=WALL_CHOICES[sel][1] if 0 <= sel < len(WALL_CHOICES) else None,
             single_piece=self.single.get_active(),
             timed_mechanism=timed - 1 if timed > 0 else None,
+            timed_speed=self.speed.values(),
             timed_strength=self.strength.get_value() / 100.0,
         )
 
     def _on_timed_changed(self, dropdown: Gtk.DropDown, _param: Any) -> None:
-        """La corrección solo cuenta si hay un mecanismo elegido."""
-        self.strength.set_sensitive(int(dropdown.get_selected()) > 0)
+        """La corrección y el perfil solo cuentan si hay un mecanismo elegido."""
+        self._update_speed_state()
+
+    # --- perfil de velocidad ----------------------------------------------------------------------
+    def _update_speed_state(self) -> None:
+        """Habilita los controles según haya mecanismo y carga su curva en el editor."""
+        sel = int(self.timed.get_selected())
+        on = sel > 0
+        self.strength.set_sensitive(on)
+        self.speed_preset.set_sensitive(on)
+        self.speed_area.set_sensitive(on)
+        self.speed.enabled = on
+        self._curve_error = ""
+        curve = None
+        if on:
+            try:
+                curve = marker_curve(self.rig, sel - 1)
+            except ValueError as exc:
+                self._curve_error = str(exc)
+            except AttributeError:
+                pass  # un rig sin ciclo que recorrer (no hay curva que mostrar)
+        self.speed.set_curve(curve)
+        self._refresh_speed()
+
+    def _refresh_speed(self) -> None:
+        text = self.speed.summary() if not self._curve_error else self._curve_error
+        if int(self.timed.get_selected()) == 0:
+            text = "Elegí un mecanismo para editar el perfil y ver el cociente que pide."
+        self.speed_info.set_text(text)
+        self.speed_area.queue_draw()
+
+    def _on_strength_changed(self, _spin: Gtk.SpinButton) -> None:
+        self.speed.strength = self.strength.get_value() / 100.0
+        self._refresh_speed()
+
+    def _on_speed_changed(self) -> None:
+        """Se movió algún nodo (o se aplicó un preset): redibuja y deja el desplegable al día."""
+        self._syncing = True
+        try:
+            self.speed_preset.set_selected(self.speed.preset_index())
+        finally:
+            self._syncing = False
+        self._refresh_speed()
+
+    def _on_speed_preset(self, dropdown: Gtk.DropDown, _param: Any) -> None:
+        if not self._syncing:
+            self.speed.apply_preset(int(dropdown.get_selected()))
+
+    def _draw_speed(self, _area: Gtk.DrawingArea, cr: Any, width: int, height: int) -> None:
+        self.speed.draw(cr, float(width), float(height))
+
+    def _on_speed_drag_begin(self, gesture: Gtk.GestureDrag, x: float, y: float) -> None:
+        self._drag_origin = (x, y)
+        area = self.speed_area
+        self.speed.drag_begin(x, y, float(area.get_width()), float(area.get_height()))
+
+    def _on_speed_drag_update(self, _g: Gtk.GestureDrag, dx: float, dy: float) -> None:
+        ox, oy = self._drag_origin
+        self.speed.drag_update(ox + dx, oy + dy)
+
+    def _on_speed_drag_end(self, _g: Gtk.GestureDrag, _dx: float, _dy: float) -> None:
+        self.speed.drag_end()
 
     # --- exportar -------------------------------------------------------------------------------
     def _on_export_clicked(self, _button: Gtk.Button) -> None:

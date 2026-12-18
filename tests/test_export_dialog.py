@@ -4,6 +4,9 @@ No prueba cómo se ve (eso es de probarla con GTK de verdad): prueba que el cód
 se construye, que los controles llegan a ``ExportOptions`` y que exportar deja el resultado en
 pantalla y vuelve a habilitar el botón."""
 
+import math
+
+import numpy as np
 import pytest
 
 from mechchar.export.pipeline import ExportOptions, ExportReport
@@ -155,3 +158,145 @@ def test_the_window_opens_with_the_saved_options_and_reports_the_ones_it_uses(wi
 def test_a_saved_mechanism_that_the_rig_no_longer_has_falls_back_to_none(win_mod):
     win = win_mod.ExportWindow(None, rig=_Rig(), options=ExportOptions(timed_mechanism=7))
     assert win.timed.get_selected() == 0 and win.options().timed_mechanism is None
+
+
+# ---- perfil de velocidad --------------------------------------------------------------------
+
+
+def _circle(m=360):
+    a = np.linspace(0.0, 2.0 * math.pi, m, endpoint=False)
+    return np.column_stack([np.cos(a), np.sin(a)])
+
+
+class _Rec:
+    def __init__(self):
+        self.calls = []
+
+    def __getattr__(self, name):
+        return lambda *a: self.calls.append((name, *a))
+
+
+@pytest.fixture
+def circle_win(win_mod, monkeypatch):
+    """Una ventana con un rig de dos mecanismos cuya curva es un círculo."""
+    monkeypatch.setattr(win_mod, "marker_curve", lambda rig, k: _circle())
+    return win_mod.ExportWindow(None, rig=_Rig())
+
+
+def _drag(win, node, value):
+    """Arrastra el nodo ``node`` hasta la altura de ``value``, como lo haría el gesto."""
+    x, y = win.speed.node_xy(node, *win.speed_area.size)
+    win._on_speed_drag_begin(None, x, y)
+    win._on_speed_drag_update(None, 12.0, win.speed.v_to_y(value, win.speed_area.size[1]) - y)
+    win._on_speed_drag_end(None, 12.0, 0.0)
+
+
+def test_the_speed_controls_need_a_mechanism(win_mod):
+    win = win_mod.ExportWindow(None, rig=_Rig())
+    assert not win.speed_area.get_sensitive() and not win.speed_preset.get_sensitive()
+    assert "Elegí un mecanismo" in win.speed_info.get_text()
+    assert win.options().timed_speed is None
+    win.timed.set_selected(1)
+    assert win.speed_area.get_sensitive() and win.speed_preset.get_sensitive()
+    win.timed.set_selected(0)
+    assert not win.speed_area.get_sensitive() and not win.speed.enabled
+
+
+def test_choosing_a_mechanism_loads_its_curve_and_shows_the_ratio(circle_win):
+    win = circle_win
+    win.timed.set_selected(2)
+    assert win.speed.curve is not None
+    assert "Cociente del par: 1,00 a 1,00" in win.speed_info.get_text()
+
+
+def test_dragging_a_node_reaches_the_options_and_marks_the_preset_as_custom(circle_win):
+    win = circle_win
+    win.timed.set_selected(1)
+    draws = win.speed_area.draws
+    _drag(win, 5, 2.0)
+    v = win.options().timed_speed
+    assert v is not None and len(v) == 64 and np.mean(v) == pytest.approx(1.0)
+    assert win.speed_preset.get_selected() == len(win.speed_preset.strings) - 1  # «Personalizado»
+    assert win.speed_area.draws > draws
+    assert "Cociente del par" in win.speed_info.get_text()
+
+
+def test_the_preset_dropdown_sets_and_clears_the_profile(circle_win):
+    win = circle_win
+    win.timed.set_selected(1)
+    win.speed_preset.set_selected(1)  # apoyo y balanceo
+    assert win.options().timed_speed is not None and not win.speed.is_flat
+    assert win.speed_preset.get_selected() == 1  # la propia selección no se pisa
+    win.speed_preset.set_selected(0)  # pareja
+    assert win.options().timed_speed is None and win.speed.is_flat
+
+
+def test_the_correction_strength_updates_the_reported_ratio(circle_win):
+    win = circle_win
+    win.timed.set_selected(1)
+    win.speed_preset.set_selected(1)
+    full = win.speed.ratio_range()
+    win.strength.set_value(100.0)
+    assert win.speed.strength == pytest.approx(1.0)
+    assert win.speed.ratio_range() != pytest.approx(full)  # estaba al 40 %
+    before = win.speed_info.get_text()
+    win.strength.set_value(10.0)
+    assert win.speed_info.get_text() != before
+
+
+def test_a_profile_past_the_limit_is_flagged_in_the_window(circle_win):
+    win = circle_win
+    win.timed.set_selected(1)
+    win.strength.set_value(100.0)
+    for k, v in ((4, 4.0), (5, 4.0), (6, 4.0), (7, 4.0)):
+        _drag(win, k, v)
+    assert "Se pasa" in win.speed_info.get_text()
+
+
+def test_the_saved_profile_comes_back_in_the_editor(win_mod, monkeypatch):
+    monkeypatch.setattr(win_mod, "marker_curve", lambda rig, k: _circle())
+    first = win_mod.ExportWindow(None, rig=_Rig())
+    first.timed.set_selected(1)
+    first.speed_preset.set_selected(1)
+    saved = first.options()
+    # lo que hace el proyecto: a JSON y de vuelta
+    again = ExportOptions.from_dict(saved.to_dict())
+    win = win_mod.ExportWindow(None, rig=_Rig(), options=again)
+    assert win.speed.preset_index() == 1 and win.speed_preset.get_selected() == 1
+    assert win.options().timed_speed == pytest.approx(saved.timed_speed, rel=0.03)
+    assert win.timed.get_selected() == 1 and win.speed_area.get_sensitive()
+
+
+def test_a_curve_that_cannot_be_traced_shows_why_and_does_not_break(win_mod, monkeypatch):
+    def boom(rig, k):
+        raise ValueError("el mecanismo no cierra su ciclo")
+
+    monkeypatch.setattr(win_mod, "marker_curve", boom)
+    win = win_mod.ExportWindow(None, rig=_Rig())
+    win.timed.set_selected(1)
+    assert win.speed.curve is None
+    assert "no cierra su ciclo" in win.speed_info.get_text()
+
+
+def test_the_speed_area_draws_through_the_window(circle_win):
+    win = circle_win
+    win.timed.set_selected(1)
+    cr = _Rec()
+    win._draw_speed(None, cr, 300, 150)
+    assert sum(1 for c in cr.calls if c[0] == "arc") == 8
+
+
+def test_loading_a_profile_close_to_a_preset_does_not_snap_it_to_the_preset(win_mod):
+    from mechchar.ui.speed_editor import SpeedEditor
+
+    ref = SpeedEditor()
+    ref.apply_preset(1)
+    ref.nodes = ref.nodes.copy()
+    ref.nodes[3] *= 1.005  # casi el preset, pero no igual
+    values = ref.values()
+    expected = SpeedEditor()
+    expected.set_values(values)
+    win = win_mod.ExportWindow(None, rig=_Rig())
+    win.speed.set_values(values)
+    assert win.speed.nodes == pytest.approx(expected.nodes, rel=1e-9)
+    assert win.speed_preset.get_selected() == 1  # el desplegable sí dice «apoyo y balanceo»
