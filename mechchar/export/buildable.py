@@ -4,7 +4,7 @@ capas sin colisión (el paper descarta los candidatos que no caben y pasa al sig
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, NamedTuple
 
 from mechchar.export.pipeline import ExportOptions
@@ -12,7 +12,12 @@ from mechchar.export.pipeline import ExportOptions
 
 def layer_error(rig: Any, options: ExportOptions | None = None) -> str | None:
     """Por qué no se puede exportar ``rig`` (no hay capas posibles), o ``None`` si se puede o si
-    no se puede saber porque faltan las dependencias de exportación. No escribe nada."""
+    no se puede saber porque faltan las dependencias de exportación. No escribe nada.
+
+    Con ``free_axles`` y paredes juzga de forma estricta: además de que haya capas, todos los
+    ejes tienen que poder quedar con un lado libre para una pared (``support_walls``). El export
+    es más tolerante (si no se puede, resuelve sin esa condición y avisa qué ejes quedan sin
+    pared), pero para *elegir* un mecanismo una solución relajada no sirve: no cumple lo pedido."""
     try:
         from mechchar.core.layerbuild import plan_input_train
         from mechchar.core.layerplan import solve_rig_layers
@@ -20,10 +25,12 @@ def layer_error(rig: Any, options: ExportOptions | None = None) -> str | None:
     except ImportError:
         return None
     opts = options if options is not None else ExportOptions()
+    strict = opts.free_axles and opts.walls is not None
     try:
         train, axes = plan_input_train(rig, opts.input_side)
         res = solve_rig_layers(
             rig, train, axes, n_steps=opts.n_steps, gear_profile=opts.gear_profile,
+            support_walls=strict,
             **fabrication_kwargs(  # type: ignore[arg-type]
                 opts.scale_mm, pin_diameter_mm=opts.pin_diameter_mm,
                 thickness_mm=opts.thickness_mm, clearance_mm=opts.clearance_mm,
@@ -34,6 +41,8 @@ def layer_error(rig: Any, options: ExportOptions | None = None) -> str | None:
         return None
     except ValueError as exc:
         return str(exc)
+    if res.ok and strict and res.open_ends_dropped:
+        return "no se pueden dejar todos los ejes con un lado libre para una pared"
     return None if res.ok else "; ".join(res.plan.problems)
 
 
@@ -42,6 +51,8 @@ class Choice:
     result: Any  # FitResult elegido
     buildable: bool
     rejected: tuple[Any, ...] = ()  # los de menor error que no se pueden fabricar
+    # ningún ajuste dejaba todos los ejes con pared: se eligió sin pedirlo (``free_axles`` apagado)
+    without_walls: bool = False
 
 
 def choose_buildable(
@@ -144,3 +155,20 @@ def search_buildable(
         return first
     lower = sorted((r for r in rejected if r.rms < best.rms), key=lambda r: r.rms)
     return Choice(best, True, tuple(lower))
+
+
+def settle_walls(
+    choice: Choice | None,
+    results: Sequence[Any],
+    build_rig: Callable[[Any], Any],
+    options: ExportOptions | None,
+) -> Choice | None:
+    """Si se pidió que todos los ejes tengan pared (``options.free_axles``) y ningún ajuste lo
+    permite, vuelve a elegir sin pedirlo (el de menor error que se pueda fabricar) y lo marca con
+    ``without_walls``. Con otra cosa devuelve ``choice`` sin cambios."""
+    if options is None or not options.free_axles or choice is None or choice.buildable:
+        return choice
+    plain = choose_buildable(results, build_rig, replace(options, free_axles=False))
+    if plain is None or not plain.buildable:
+        return choice  # sin paredes tampoco se puede fabricar: no hay nada mejor que decir
+    return replace(plain, without_walls=True)

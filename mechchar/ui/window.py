@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -59,6 +59,7 @@ from mechchar.export.buildable import (  # noqa: E402
     Choice,
     choose_buildable,
     search_buildable,
+    settle_walls,
 )
 from mechchar.export.pipeline import ExportOptions  # noqa: E402
 from mechchar.optim.character_fit import CharacterFamily  # noqa: E402
@@ -93,6 +94,11 @@ INPUT_SIDES: tuple[tuple[str, str | None], ...] = (
     ("Entrada a la derecha", "right"),
     ("Entrada a la izquierda", "left"),
     ("Entrada en la pierna", None),
+)
+# Con qué criterio se elige el mecanismo entre los que se pueden fabricar (``free_axles``).
+CRITERIA: tuple[tuple[str, bool], ...] = (
+    ("Menor error", False),
+    ("Todos los ejes con pared", True),
 )
 FAMILY_LABELS = {"four_bar": "cuadrilátero", "geared_five_bar": "5-bar con engranajes"}
 
@@ -169,6 +175,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.input_side: str | None = INPUT_SIDES[0][1]
         # opciones de «Exportar…» de la última vez (se guardan en el proyecto)
         self.export_options: ExportOptions | None = None
+        self._syncing_criterion = False
 
         self.canvas = Canvas()
         self.canvas.overlay = self._draw_scene
@@ -277,6 +284,14 @@ class MainWindow(Gtk.ApplicationWindow):
         )
         self.export_button.connect("clicked", self._on_open_export)
         controls.append(self.export_button)
+        self.criterion_dropdown = Gtk.DropDown.new_from_strings([t for t, _ in CRITERIA])
+        self.criterion_dropdown.set_tooltip_text(
+            "Cómo elegir el mecanismo entre los que se pueden fabricar: el de menor error, o el "
+            "que deje todos los ejes con un lado libre para una pared (suele dar más error y "
+            "tarda más en ajustar; si ninguno lo permite se elige el de menor error)"
+        )
+        self.criterion_dropdown.connect("notify::selected", self._on_criterion_changed)
+        controls.append(self.criterion_dropdown)
         self.input_dropdown = Gtk.DropDown.new_from_strings([t for t, _ in INPUT_SIDES])
         self.input_dropdown.set_tooltip_text(
             "Dónde va el eje de entrada (manivela o motor) de la red de engranajes"
@@ -504,6 +519,7 @@ class MainWindow(Gtk.ApplicationWindow):
             progress("comprobando que se pueda fabricar", target)
             build_rig, options = context
             choice = choose_buildable(results, build_rig, options)
+            refined: list[FitResult] = []  # los ajustes extra de la búsqueda
             if choice is not None and choice.rejected:
                 # el mejor de alguna familia no se puede fabricar: se prueban más mínimos de esas
                 # familias (los más prometedores primero) en vez de descartarlas enteras
@@ -515,16 +531,25 @@ class MainWindow(Gtk.ApplicationWindow):
                     ((k, fam) for k, fam in enumerate(legs) if fam.name in lowest),
                     key=lambda kf: lowest[kf[1].name],
                 )
+
+                def tap(items: Iterable[FitResult]) -> Iterator[FitResult]:
+                    for r in items:  # se guardan: el respaldo sin paredes también los mira
+                        refined.append(r)
+                        yield r
+
                 groups = (
                     CandidateGroup(
                         lowest[fam.name],
-                        iter_refined(
-                            target, fam, seed=k, n_refine=EXTRA_STARTS, on_progress=progress
-                        ),  # type: ignore[arg-type]
+                        tap(
+                            iter_refined(
+                                target, fam, seed=k, n_refine=EXTRA_STARTS, on_progress=progress
+                            )  # type: ignore[arg-type]
+                        ),
                     )
                     for k, fam in order
                 )
                 choice = search_buildable(choice, groups, build_rig, options)
+            choice = settle_walls(choice, [*results, *refined], build_rig, options)
             if choice is None:
                 return None
             self._choices[id(choice.result)] = choice
@@ -590,14 +615,26 @@ class MainWindow(Gtk.ApplicationWindow):
         return build_rig, options
 
     @staticmethod
-    def _buildable_note(choice: Choice | None) -> str:
-        """Aviso sobre la fabricación del ajuste elegido (vacío si era el de menor error)."""
+    def _buildable_note(choice: Choice | None, walls: bool = False) -> str:
+        """Aviso sobre la fabricación del ajuste elegido (vacío si era el de menor error).
+        ``walls``: se había pedido que todos los ejes tengan pared."""
         if choice is None:
             return ""
         if not choice.buildable:
             return " Ojo: ningún mecanismo ajustado se puede fabricar (no hay capas posibles)."
+        lead = (
+            " Ningún mecanismo deja todos los ejes con pared: se eligió el de menor error que "
+            "se puede fabricar."
+            if choice.without_walls
+            else ""
+        )
         if not choice.rejected:
-            return ""
+            return lead
+        why = (
+            "por no dejar todos los ejes con pared"
+            if walls and not choice.without_walls
+            else "por no poder fabricarse"
+        )
         best_of: dict[str, Any] = {}
         for r in choice.rejected:  # el de menor error de cada familia
             if r.family not in best_of or r.rms < best_of[r.family].rms:
@@ -606,7 +643,7 @@ class MainWindow(Gtk.ApplicationWindow):
             f"{FAMILY_LABELS.get(r.family, r.family)} {r.rms_rel * 100:.1f} %"
             for r in sorted(best_of.values(), key=lambda r: r.rms)
         )
-        return f" Se descartó por no poder fabricarse: {skipped}."
+        return f"{lead} Se descartó {why}: {skipped}."
 
     def _post_progress(self, label: str, curve: np.ndarray) -> None:
         """Llamado desde el hilo de trabajo: pasa la curva en evaluación al hilo principal."""
@@ -648,7 +685,8 @@ class MainWindow(Gtk.ApplicationWindow):
             return False
         self._show_result(result, fb)
         pct = result.rms_rel * 100
-        note = self._buildable_note(self._choices.get(id(result)))
+        walls = bool(self.export_options is not None and self.export_options.free_axles)
+        note = self._buildable_note(self._choices.get(id(result)), walls)
         box = self._fit_box
         if box is not None and self.mech_bounds is not None:
             out = box.worst_overshoot(self.mech_bounds)
@@ -782,6 +820,24 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def _on_export_options(self, options: ExportOptions) -> None:
         self.export_options = options
+        self._sync_criterion()
+
+    def _on_criterion_changed(self, dropdown: Gtk.DropDown, _param: Any) -> None:
+        if self._syncing_criterion:
+            return
+        sel = int(dropdown.get_selected())
+        walls = CRITERIA[sel][1] if 0 <= sel < len(CRITERIA) else False
+        self.export_options = replace(self.export_options or ExportOptions(), free_axles=walls)
+
+    def _sync_criterion(self) -> None:
+        """Pone en el selector lo que dicen las opciones de exportación (no es un cambio)."""
+        walls = bool(self.export_options is not None and self.export_options.free_axles)
+        self._syncing_criterion = True
+        try:
+            index = next(k for k, (_t, v) in enumerate(CRITERIA) if v == walls)
+            self.criterion_dropdown.set_selected(index)
+        finally:
+            self._syncing_criterion = False
 
     def _on_open_export(self, _button: Gtk.Button) -> None:
         rig = self._export_rig()
@@ -993,6 +1049,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self.box_clear.set_sensitive(self.box is not None)
             self._set_input_side(state.input_side)
             self.export_options = self._load_export_options(state.export_options)
+            self._sync_criterion()
             if state.fit is None:
                 self.status.set_text("Estado restaurado.")
                 self._request_suggestions()

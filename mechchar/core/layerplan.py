@@ -43,6 +43,10 @@ class RigLayers:
     bodies: tuple[PlacedBody, ...]  # en el orden de ``problem.bodies``
     used_part_z: bool  # el orden de ``Part.z`` se respetó
     notes: tuple[str, ...] = field(default=())
+    # no hubo solución con los extremos libres (eje de entrada y, con ``support_walls``, los de
+    # los demás ejes) y se resolvió sin esa condición: ``ok`` no dice que los ejes lleguen a una
+    # pared
+    open_ends_dropped: bool = False
 
     @property
     def ok(self) -> bool:
@@ -95,6 +99,7 @@ def solve_rig_layers(
     # de entrada es de fabricación y se suelta al final.
     plan = solve(bool(order), free_input_axle)
     used = bool(order)
+    dropped = False
     if order and not plan.ok:
         plan = solve(False, free_input_axle)
         used = False
@@ -108,6 +113,7 @@ def solve_rig_layers(
             plan = solve(False, False)
             used = False
         if plan.ok:
+            dropped = True
             ends = [k for k, p in enumerate(problem.pins) if p.open_end]
             blockers = sorted(
                 {
@@ -133,4 +139,4 @@ def solve_rig_layers(
         )
         for b in problem.bodies
     )
-    return RigLayers(problem, plan, tuple(thickness), tuple(z), placed, used, tuple(notes))
+    return RigLayers(problem, plan, tuple(thickness), tuple(z), placed, used, tuple(notes), dropped)

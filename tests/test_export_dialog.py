@@ -300,3 +300,18 @@ def test_loading_a_profile_close_to_a_preset_does_not_snap_it_to_the_preset(win_
     win.speed.set_values(values)
     assert win.speed.nodes == pytest.approx(expected.nodes, rel=1e-9)
     assert win.speed_preset.get_selected() == 1  # el desplegable sí dice «apoyo y balanceo»
+
+
+def test_the_free_axles_option_survives_the_window(win_mod):
+    """El criterio «todos los ejes con pared» viaja por la ventana sin perderse."""
+    assert not win_mod.ExportWindow(None, rig=_Rig()).options().free_axles
+    on = win_mod.ExportWindow(None, rig=_Rig(), options=ExportOptions(free_axles=True))
+    assert on.free_axles.get_active() and on.options().free_axles
+    on.free_axles.set_active(False)
+    assert not on.options().free_axles
+    again = ExportOptions.from_dict(
+        win_mod.ExportWindow(None, rig=_Rig(), options=ExportOptions(free_axles=True))
+        .options()
+        .to_dict()
+    )
+    assert again.free_axles

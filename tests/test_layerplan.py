@@ -124,6 +124,32 @@ def test_a_part_z_order_without_solution_falls_back_and_says_so(monkeypatch):
     assert res.plan.layers["base"] != res.plan.layers["tapa"]
 
 
+def _without_free_ends(monkeypatch):
+    """Un ``assign_layers`` al que le falla todo lo que pide extremos libres (``open_ends``)."""
+    real = layerplan.assign_layers
+
+    def fake(*args, open_ends=True, **kw):
+        if open_ends:
+            return layerplan.LayerPlan({}, 0, 0, False, ("no hay capas con los extremos libres",))
+        return real(*args, open_ends=False, **kw)
+
+    monkeypatch.setattr(layerplan, "assign_layers", fake)
+
+
+def test_dropping_the_free_ends_to_find_layers_is_reported_in_a_flag(monkeypatch):
+    rig = fake_rig([(0.0, 0.0), (16.0, 3.0)])
+    train, axes = plan_rig_train(rig)
+    assert not solve_rig_layers(rig, train, axes, n_steps=12).open_ends_dropped
+    _without_free_ends(monkeypatch)
+    res = solve_rig_layers(rig, train, axes, n_steps=12)
+    assert res.ok and res.open_ends_dropped
+    assert any("sin esa condición" in n for n in res.notes)
+    # si el que pide el lado libre no es el del eje de entrada, no hay nada que soltar
+    assert not solve_rig_layers(
+        rig, train, axes, n_steps=12, free_input_axle=False
+    ).open_ends_dropped
+
+
 def test_no_solution_at_all_returns_the_reason_and_no_layers():
     rig = fake_rig([], character=chassis())
     res = solve_rig_layers(rig, n_steps=4, max_layers=1)

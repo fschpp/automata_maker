@@ -1,5 +1,7 @@
 from types import SimpleNamespace
 
+import pytest
+
 from mechchar.export import buildable
 
 
@@ -236,3 +238,140 @@ def test_a_group_is_consumed_in_full_and_the_best_of_it_wins(monkeypatch):
     asked: list[float] = []
     out = buildable.search_buildable(first, [_group(0.6, 0.45, 0.4, 0.2, log=asked)], lambda r: r)
     assert asked == [0.45, 0.4, 0.2] and out.result.rms == 0.2
+
+
+# ---- criterio «todos los ejes con pared» ------------------------------------------------------
+
+
+@pytest.fixture
+def solver_spy(monkeypatch):
+    """Reemplaza el solver de capas por uno que anota ``support_walls`` y siempre tiene solución."""
+    import mechchar.core.layerbuild as lb
+    import mechchar.core.layerplan as lp
+
+    class Calls(list):
+        dropped = False  # lo que dice el solver sobre haber soltado los extremos libres
+
+    calls = Calls()
+
+    def solve(rig, train, axes, **kw):
+        calls.append(kw["support_walls"])
+        return SimpleNamespace(
+            ok=True, open_ends_dropped=calls.dropped, plan=SimpleNamespace(problems=())
+        )
+
+    monkeypatch.setattr(lb, "plan_input_train", lambda rig, side: (None, None))
+    monkeypatch.setattr(lp, "solve_rig_layers", solve)
+    return calls
+
+
+def test_layer_error_asks_for_walls_like_the_export_does(solver_spy):
+    from dataclasses import replace
+
+    from mechchar.export.pipeline import ExportOptions
+
+    base = ExportOptions()
+    buildable.layer_error(object(), base)
+    buildable.layer_error(object(), replace(base, free_axles=True))
+    buildable.layer_error(object(), replace(base, free_axles=True, walls=None))
+    buildable.layer_error(object())
+    assert solver_spy == [False, True, False, False]
+
+
+def _walls_world(monkeypatch, ok_with_walls, ok_plain):
+    """layer_error de mentira: el rig es el ajuste y cuenta qué ajustes tienen capas según se
+    pida o no pared."""
+    seen: list[tuple[float, bool]] = []
+
+    def fake(rig, options):
+        walls = bool(options is not None and options.free_axles)
+        seen.append((rig.rms, walls))
+        return None if (rig.rms in (ok_with_walls if walls else ok_plain)) else "no hay capas"
+
+    monkeypatch.setattr(buildable, "layer_error", fake)
+    return seen
+
+
+def _opts(**kw):
+    from mechchar.export.pipeline import ExportOptions
+
+    return ExportOptions(**kw)
+
+
+def test_settle_walls_leaves_the_choice_alone_unless_walls_were_asked_for(monkeypatch):
+    seen = _walls_world(monkeypatch, (), (0.3, 3.0))
+    results = [_fit(0.3, "a"), _fit(3.0, "b")]
+    first = buildable.choose_buildable(results, lambda r: r)  # sin pared: elige 0,3
+    seen.clear()
+    assert buildable.settle_walls(first, results, lambda r: r, _opts()) is first
+    assert buildable.settle_walls(first, results, lambda r: r, None) is first
+    assert buildable.settle_walls(None, results, lambda r: r, _opts(free_axles=True)) is None
+    assert seen == []
+
+
+def test_settle_walls_keeps_a_choice_that_already_has_walls(monkeypatch):
+    seen = _walls_world(monkeypatch, (3.0,), (0.3, 3.0))
+    results = [_fit(0.3, "a"), _fit(3.0, "b")]
+    o = _opts(free_axles=True)
+    first = buildable.choose_buildable(results, lambda r: r, o)
+    assert first.buildable and first.result.rms == 3.0 and not first.without_walls
+    seen.clear()
+    assert buildable.settle_walls(first, results, lambda r: r, o) is first
+    assert seen == []
+
+
+def test_settle_walls_falls_back_to_the_lowest_error_when_no_fit_allows_walls(monkeypatch):
+    _walls_world(monkeypatch, (), (0.7, 3.0))  # ninguno deja paredes; 0,7 y 3,0 sí se fabrican
+    results = [_fit(0.3, "a"), _fit(0.7, "a"), _fit(3.0, "b")]
+    o = _opts(free_axles=True)
+    first = buildable.choose_buildable(results, lambda r: r, o)
+    assert not first.buildable
+    out = buildable.settle_walls(first, results, lambda r: r, o)
+    assert out.buildable and out.without_walls and out.result.rms == 0.7
+    assert [r.rms for r in out.rejected] == [0.3]  # el descartado se juzgó sin pedir paredes
+
+
+def test_settle_walls_gives_back_the_choice_when_nothing_can_be_built_either(monkeypatch):
+    _walls_world(monkeypatch, (), ())
+    results = [_fit(0.3, "a"), _fit(3.0, "b")]
+    o = _opts(free_axles=True)
+    first = buildable.choose_buildable(results, lambda r: r, o)
+    out = buildable.settle_walls(first, results, lambda r: r, o)
+    assert out is first and not out.without_walls
+
+
+def test_walls_criterion_picks_the_higher_error_fit_that_allows_walls(monkeypatch):
+    seen = _walls_world(monkeypatch, (3.0,), (0.3, 3.0))
+    results = [_fit(0.3, "a"), _fit(3.0, "b")]
+    o = _opts(free_axles=True)
+    out = buildable.settle_walls(
+        buildable.choose_buildable(results, lambda r: r, o), results, lambda r: r, o
+    )
+    assert out.buildable and out.result.rms == 3.0 and not out.without_walls
+    assert all(w for _rms, w in seen)  # todo se juzgó pidiendo paredes
+
+
+def test_settle_walls_does_not_recompute_anything_when_walls_were_not_asked_for(monkeypatch):
+    seen = _walls_world(monkeypatch, (), ())  # nada se puede fabricar
+    results = [_fit(0.3, "a"), _fit(3.0, "b")]
+    first = buildable.choose_buildable(results, lambda r: r, _opts())
+    assert not first.buildable
+    seen.clear()
+    assert buildable.settle_walls(first, results, lambda r: r, _opts()) is first
+    assert seen == []  # no volvió a armar capas de nada
+
+
+def test_layer_error_rejects_a_relaxed_solution_when_walls_were_asked_for(solver_spy):
+    from dataclasses import replace
+
+    from mechchar.export.pipeline import ExportOptions
+
+    solver_spy.dropped = True  # el solver soltó los extremos libres para encontrar capas
+    walls = replace(ExportOptions(), free_axles=True)
+    assert "un lado libre para una pared" in buildable.layer_error(object(), walls)
+    # sin pedir paredes, o sin paredes que alcanzar, una solución relajada sirve como siempre
+    assert buildable.layer_error(object(), ExportOptions()) is None
+    assert buildable.layer_error(object()) is None
+    assert buildable.layer_error(object(), replace(walls, walls=None)) is None
+    solver_spy.dropped = False
+    assert buildable.layer_error(object(), walls) is None

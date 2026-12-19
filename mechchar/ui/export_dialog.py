@@ -160,6 +160,13 @@ class ExportWindow(Gtk.ApplicationWindow):
             label="Además, todo armado en una pieza (impresión en el lugar)"
         )
         self.single.set_active(d.single_piece)
+        self.free_axles = Gtk.CheckButton(label="Todos los ejes con un lado libre para una pared")
+        self.free_axles.set_tooltip_text(
+            "Le pide al armado de capas que ningún eje quede tapado por los dos lados, para que "
+            "una pared lo alcance (solo cuenta con paredes). Si el mecanismo no lo permite, se "
+            "arma sin esa condición y se avisa qué ejes quedan sin pared."
+        )
+        self.free_axles.set_active(d.free_axles)
 
         self.export_button = Gtk.Button(label="Exportar…")
         self.export_button.set_tooltip_text(
@@ -181,6 +188,7 @@ class ExportWindow(Gtk.ApplicationWindow):
             self.hex_end,
             self.keyed,
             self.single,
+            self.free_axles,
             self.export_button,
             self.status,
         ):
@@ -206,6 +214,7 @@ class ExportWindow(Gtk.ApplicationWindow):
             shaft_key="d" if self.keyed.get_active() else "round",
             walls=WALL_CHOICES[sel][1] if 0 <= sel < len(WALL_CHOICES) else None,
             single_piece=self.single.get_active(),
+            free_axles=self.free_axles.get_active(),
             timed_mechanism=timed - 1 if timed > 0 else None,
             timed_speed=self.speed.values(),
             timed_strength=self.strength.get_value() / 100.0,
