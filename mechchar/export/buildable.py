@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, NamedTuple
 
 from mechchar.export.pipeline import ExportOptions
 
@@ -68,6 +68,20 @@ def choose_buildable(
 
 
 EXTRA_STARTS = 12  # puntos de partida que se refinan por familia cuando hace falta buscar más
+# Una familia cuyo mejor ajuste de la primera pasada tiene más de PRUNE_FACTOR veces el error del
+# mejor fabricable que ya hay no se sigue buscando: refinar 12 candidatos cuesta ~1 min y, en lo
+# medido, los demás mínimos de una familia no bajan el error del mejor de ella (5-bar del bípedo:
+# 0,41 % de la primera pasada y 0,41 % el menor de 12 candidatos). Es una heurística: con
+# ``float("inf")`` se busca siempre.
+PRUNE_FACTOR = 1.5
+
+
+class CandidateGroup(NamedTuple):
+    """Los candidatos de una familia (``items``, de preferencia un generador) y el error del
+    mejor ajuste que esa familia dio en la primera pasada (``rms``)."""
+
+    rms: float
+    items: Iterable[Any]
 
 
 def _same_fit(a: Any, b: Any) -> bool:
@@ -90,7 +104,9 @@ def search_buildable(
     familia entera, y el mejor mínimo local de una familia es solo uno de varios.
 
     ``candidates`` es un iterable (conviene un generador: se consume de a uno y se deja de pedir
-    cuando se corta) de ajustes con ``rms``. Se mira cada uno en el orden en que llega:
+    cuando se corta) de ajustes con ``rms`` y de ``CandidateGroup`` (los de una familia; se
+    saltea entera, sin pedirle nada, si ya hay un fabricable y su ``rms`` pasa de
+    ``PRUNE_FACTOR`` veces el de ese fabricable). Se mira cada ajuste en el orden en que llega:
     los que no mejoran al mejor fabricable que ya hay (``rms`` mayor o igual) y los repetidos se
     saltean sin armar capas, que es lo caro. Devuelve el fabricable de menor error con los
     descartados de menor error que él en ``rejected``; si ninguno se puede fabricar, ``first``
@@ -100,7 +116,17 @@ def search_buildable(
     best = first.result if first.buildable else None
     rejected = list(first.rejected)
     known = [first.result, *first.rejected]
-    for cand in candidates:
+
+    def stream() -> Iterable[Any]:
+        for c in candidates:
+            if isinstance(c, CandidateGroup):
+                if best is not None and c.rms > PRUNE_FACTOR * best.rms:
+                    continue
+                yield from c.items
+            else:
+                yield c
+
+    for cand in stream():
         if best is not None and cand.rms >= best.rms:
             continue
         if any(_same_fit(cand, k) for k in known):

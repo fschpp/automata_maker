@@ -153,3 +153,86 @@ def test_search_ignores_a_candidate_that_repeats_another_extra_one(monkeypatch):
     spy.checked.clear()
     buildable.search_buildable(first, [_fit(0.6, "a"), _fit(0.60001, "a")], lambda r: r)
     assert spy.checked == [0.6]
+
+
+# ---- poda por familia -------------------------------------------------------------------------
+
+
+def _group(first_rms, *rms, family="g", log=None):
+    def items():
+        for v in rms:
+            if log is not None:
+                log.append(v)
+            yield _fit(v, family)
+
+    return buildable.CandidateGroup(first_rms, items())
+
+
+def _built(first_ok_rms, monkeypatch, ok):
+    """``choose_buildable`` sobre un ajuste fabricable de ese error y otro de menor error que no."""
+    monkeypatch.setattr(buildable, "layer_error", _Spy(ok))
+    return buildable.choose_buildable([_fit(0.3, "a"), _fit(first_ok_rms, "b")], lambda r: r)
+
+
+def test_a_group_far_worse_than_the_best_buildable_is_not_even_asked_for_candidates(monkeypatch):
+    first = _built(0.5, monkeypatch, lambda r: r.rms >= 0.5)
+    asked: list[float] = []
+    # la familia g tuvo 1,0 en la primera pasada: más de 1,5 veces el 0,5 ya fabricable
+    out = buildable.search_buildable(first, [_group(1.0, 0.1, log=asked)], lambda r: r)
+    assert asked == [] and out.result.rms == 0.5
+
+
+def test_a_group_close_to_the_best_buildable_is_searched(monkeypatch):
+    first = _built(0.5, monkeypatch, lambda r: r.rms == 0.5 or r.family == "g")
+    asked: list[float] = []
+    # 0,7 no pasa de 1,5 × 0,5 = 0,75: se busca, y 0,25 sí se puede fabricar
+    out = buildable.search_buildable(first, [_group(0.7, 0.25, log=asked)], lambda r: r)
+    assert asked == [0.25] and out.result.rms == 0.25
+
+
+def test_the_limit_is_prune_factor_times_the_best(monkeypatch):
+    first = _built(0.5, monkeypatch, lambda r: r.rms == 0.5 or r.family == "g")
+    edge = buildable.PRUNE_FACTOR * 0.5
+    asked: list[float] = []
+    buildable.search_buildable(first, [_group(edge, 0.25, log=asked)], lambda r: r)
+    assert asked == [0.25]  # justo en el límite todavía se busca
+    asked.clear()
+    buildable.search_buildable(first, [_group(edge * 1.01, 0.25, log=asked)], lambda r: r)
+    assert asked == []
+
+
+def test_nothing_is_pruned_while_there_is_no_buildable_yet(monkeypatch):
+    monkeypatch.setattr(buildable, "layer_error", _Spy(lambda r: r.rms >= 2.0))
+    first = buildable.choose_buildable([_fit(0.3, "a"), _fit(0.4, "b")], lambda r: r)
+    assert not first.buildable
+    asked: list[float] = []
+    out = buildable.search_buildable(first, [_group(50.0, 2.5, log=asked)], lambda r: r)
+    assert asked == [2.5] and out.result.rms == 2.5
+
+
+def test_a_buildable_found_in_one_group_prunes_the_next_one(monkeypatch):
+    monkeypatch.setattr(buildable, "layer_error", _Spy(lambda r: r.family == "g1" and r.rms >= 0.5))
+    first = buildable.choose_buildable([_fit(0.3, "a")], lambda r: r)
+    asked: list[float] = []
+
+    def groups():  # perezoso: el segundo grupo se crea cuando ya hay un fabricable
+        yield _group(0.4, 0.6, family="g1", log=asked)
+        yield _group(2.0, 0.1, family="g2", log=asked)
+
+    out = buildable.search_buildable(first, groups(), lambda r: r)
+    assert asked == [0.6] and out.result.rms == 0.6
+
+
+def test_loose_fits_and_groups_can_be_mixed(monkeypatch):
+    first = _built(0.5, monkeypatch, lambda r: r.rms in (0.5, 0.45, 0.2))
+    out = buildable.search_buildable(
+        first, [_fit(0.45, "x"), _group(0.6, 0.2, family="y")], lambda r: r
+    )
+    assert out.result.rms == 0.2
+
+
+def test_a_group_is_consumed_in_full_and_the_best_of_it_wins(monkeypatch):
+    first = _built(0.5, monkeypatch, lambda r: r.rms == 0.5 or r.family == "g")
+    asked: list[float] = []
+    out = buildable.search_buildable(first, [_group(0.6, 0.45, 0.4, 0.2, log=asked)], lambda r: r)
+    assert asked == [0.45, 0.4, 0.2] and out.result.rms == 0.2

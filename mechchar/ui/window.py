@@ -55,6 +55,7 @@ from mechchar.db.motion_db import (  # noqa: E402
 )
 from mechchar.export.buildable import (  # noqa: E402
     EXTRA_STARTS,
+    CandidateGroup,
     Choice,
     choose_buildable,
     search_buildable,
@@ -514,14 +515,16 @@ class MainWindow(Gtk.ApplicationWindow):
                     ((k, fam) for k, fam in enumerate(legs) if fam.name in lowest),
                     key=lambda kf: lowest[kf[1].name],
                 )
-                extra = (
-                    r
+                groups = (
+                    CandidateGroup(
+                        lowest[fam.name],
+                        iter_refined(
+                            target, fam, seed=k, n_refine=EXTRA_STARTS, on_progress=progress
+                        ),  # type: ignore[arg-type]
+                    )
                     for k, fam in order
-                    for r in iter_refined(
-                        target, fam, seed=k, n_refine=EXTRA_STARTS, on_progress=progress
-                    )  # type: ignore[arg-type]
                 )
-                choice = search_buildable(choice, extra, build_rig, options)
+                choice = search_buildable(choice, groups, build_rig, options)
             if choice is None:
                 return None
             self._choices[id(choice.result)] = choice
