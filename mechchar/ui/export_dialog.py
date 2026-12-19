@@ -119,6 +119,15 @@ class ExportWindow(Gtk.ApplicationWindow):
         drag.connect("drag-end", self._on_speed_drag_end)
         self.speed_area.add_controller(drag)
         self.speed_info = Gtk.Label(label="", xalign=0.0, wrap=True)
+        self.preview_area = Gtk.DrawingArea()
+        self.preview_area.set_content_height(170)
+        self.preview_area.set_hexpand(True)
+        self.preview_area.set_draw_func(self._draw_preview)
+        self.preview_area.set_tooltip_text(
+            "Dónde está el marcador cada 1/24 de vuelta del motor: más juntos = más lento. "
+            "Círculos huecos: sin engranajes no circulares; llenos: con el perfil y la "
+            "corrección elegidos (el rojo es el comienzo de la vuelta)."
+        )
         self._drag_origin = (0.0, 0.0)
         self._curve_error = ""
         self.strength.connect("value-changed", self._on_strength_changed)
@@ -145,6 +154,8 @@ class ExportWindow(Gtk.ApplicationWindow):
             self.speed_preset,
             self.speed_area,
             self.speed_info,
+            Gtk.Label(label="Vista previa del marcador (una vuelta del motor)", xalign=0.0),
+            self.preview_area,
         ):
             speed_box.append(w)
         self._update_speed_state()
@@ -251,6 +262,7 @@ class ExportWindow(Gtk.ApplicationWindow):
             text = "Elegí un mecanismo para editar el perfil y ver el cociente que pide."
         self.speed_info.set_text(text)
         self.speed_area.queue_draw()
+        self.preview_area.queue_draw()
 
     def _on_strength_changed(self, _spin: Gtk.SpinButton) -> None:
         self.speed.strength = self.strength.get_value() / 100.0
@@ -271,6 +283,9 @@ class ExportWindow(Gtk.ApplicationWindow):
 
     def _draw_speed(self, _area: Gtk.DrawingArea, cr: Any, width: int, height: int) -> None:
         self.speed.draw(cr, float(width), float(height))
+
+    def _draw_preview(self, _area: Gtk.DrawingArea, cr: Any, width: int, height: int) -> None:
+        self.speed.draw_preview(cr, float(width), float(height))
 
     def _on_speed_drag_begin(self, gesture: Gtk.GestureDrag, x: float, y: float) -> None:
         self._drag_origin = (x, y)

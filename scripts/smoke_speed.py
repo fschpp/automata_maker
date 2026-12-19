@@ -38,14 +38,22 @@ class Rig:
 
 
 def circle(m: int = 360) -> np.ndarray:
-    a = np.linspace(0.0, 2.0 * math.pi, m, endpoint=False)
-    return np.column_stack([np.cos(a), np.sin(a)])
+    """Una elipse que la manivela recorre con velocidad desigual (ángulo = φ + 0,5·sen φ)."""
+    phi = np.linspace(0.0, 2.0 * math.pi, m, endpoint=False)
+    a = phi + 0.5 * np.sin(phi)
+    return np.column_stack([1.6 * np.cos(a), np.sin(a)])
 
 
 def png(win: export_dialog.ExportWindow, path: str, w: int = 440, h: int = 170) -> None:
     surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, w, h)
     cr = cairo.Context(surf)
     win.speed.draw(cr, float(w), float(h))
+    surf.write_to_png(path)
+
+
+def png_preview(win: export_dialog.ExportWindow, path: str, w: int = 440, h: int = 190) -> None:
+    surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, w, h)
+    win.speed.draw_preview(cairo.Context(surf), float(w), float(h))
     surf.write_to_png(path)
 
 
@@ -73,6 +81,9 @@ def main() -> int:
                     "el preset apoyo/balanceo llega a las opciones",
                 )
                 png(win, "/tmp/smoke_speed_preset.png", w, h)
+                pre = win.speed.preview_points()
+                check(pre is not None and len(pre) == 24, "la vista previa da 24 posiciones")
+                png_preview(win, "/tmp/smoke_preview_preset.png")
                 win.strength.set_value(100.0)
                 x, y = win.speed.node_xy(6, w, h)
                 win._on_speed_drag_begin(None, x, y)
@@ -85,6 +96,9 @@ def main() -> int:
                 )
                 print("resumen:", win.speed_info.get_text())
                 png(win, "/tmp/smoke_speed_custom.png", w, h)
+                png_preview(win, "/tmp/smoke_preview_custom.png")
+                win.speed_preset.set_selected(0)  # pareja: el marcador va parejo sobre la curva
+                png_preview(win, "/tmp/smoke_preview_flat.png")
                 win.speed_area.queue_draw()  # que GTK dibuje de verdad por su cuenta
                 GLib.timeout_add(300, finish, win, application)
             except Exception as exc:  # noqa: BLE001

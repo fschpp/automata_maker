@@ -314,3 +314,137 @@ def test_a_missed_click_releases_the_node_that_was_grabbed_before():
     before = ed.nodes.copy()
     ed.drag_update(x, 20.0)
     assert ed.nodes == pytest.approx(before)
+
+
+# ---- vista previa del marcador ----------------------------------------------------------------
+
+
+def uneven_curve(m: int = 720, k: float = 0.5) -> np.ndarray:
+    """Un círculo que la manivela recorre con velocidad desigual: ángulo = φ + k·sen φ."""
+    phi = np.linspace(0.0, 2.0 * math.pi, m, endpoint=False)
+    ang = phi + k * np.sin(phi)
+    return np.column_stack([np.cos(ang), np.sin(ang)])
+
+
+def chords(pts: np.ndarray) -> np.ndarray:
+    return np.hypot(*np.diff(np.vstack([pts, pts[:1]]), axis=0).T)
+
+
+def turn_fraction(pts: np.ndarray) -> np.ndarray:
+    """Fracción de vuelta (0 a 1) de puntos sobre el círculo unidad, desenrollada desde el 0."""
+    a = np.unwrap(np.arctan2(pts[:, 1], pts[:, 0]))
+    return (a - a[0]) / (2.0 * math.pi)
+
+
+def test_without_a_curve_there_is_no_preview():
+    ed = SpeedEditor()
+    assert ed.natural_points() is None and ed.preview_points() is None
+
+
+def test_natural_points_are_the_curve_at_even_crank_angles():
+    ed = SpeedEditor()
+    ed.set_curve(circle())
+    nat = ed.natural_points(24)
+    assert nat.shape == (24, 2) and nat[0] == pytest.approx(ed.curve[0])
+    assert np.diff(turn_fraction(nat)) == pytest.approx(np.full(23, 1 / 24), abs=1e-6)
+    assert nat[6] == pytest.approx(ed.curve[90])  # 360 puntos: un cuarto de vuelta
+
+
+def test_preview_with_a_flat_profile_spaces_the_marker_evenly_along_the_curve():
+    ed = SpeedEditor()
+    ed.set_curve(uneven_curve())
+    nat, pre = ed.natural_points(), ed.preview_points()
+    # sin corrección la manivela pareja da pasos muy desiguales sobre esta curva…
+    assert chords(nat).std() / chords(nat).mean() > 0.2
+    # …y con la corrección completa el marcador va parejo (a menos del suavizado del par)
+    assert chords(pre).std() / chords(pre).mean() < 0.05
+    assert pre[0] == pytest.approx(ed.curve[0])
+
+
+def test_preview_follows_the_profile_like_the_core_retiming_does():
+    from mechchar.core.speedprofile import retime_curve
+
+    ed = SpeedEditor()
+    ed.set_curve(circle(720))
+    ed.apply_preset(1)
+    pre = ed.preview_points(24)
+    ref = retime_curve(ed.curve, ed.profile(), n=24)  # lo mismo, por otro camino
+    assert np.hypot(*(pre - ref).T).max() < 0.06  # el suavizado del par explica la diferencia
+
+
+def test_strength_moves_the_marker_proportionally_between_natural_and_corrected():
+    ed = SpeedEditor()
+    ed.set_curve(circle(3600))
+    ed.apply_preset(1)
+    ed.strength = 1.0
+    full = turn_fraction(ed.preview_points())
+    ed.strength = 0.5
+    half = turn_fraction(ed.preview_points())
+    ed.strength = 0.0001
+    near_zero = turn_fraction(ed.preview_points())
+    nat = turn_fraction(ed.natural_points())
+    assert near_zero == pytest.approx(nat, abs=2e-3)  # casi sin corrección: el natural
+    assert half == pytest.approx((nat + full) / 2.0, abs=5e-3)  # y lineal entre los dos
+
+
+def test_preview_is_none_for_a_curve_that_stops():
+    ed = SpeedEditor()
+    c = circle(40)
+    c[10] = c[9]
+    ed.set_curve(c)
+    ed.apply_preset(1)
+    assert ed.preview_points() is None and ed.natural_points() is not None
+
+
+def test_preview_count_is_a_parameter():
+    ed = SpeedEditor()
+    ed.set_curve(circle())
+    assert ed.preview_points(7).shape == (7, 2) and ed.natural_points(5).shape == (5, 2)
+
+
+def test_drawing_the_preview_without_a_curve_only_paints_the_background():
+    cr = Rec()
+    SpeedEditor().draw_preview(cr, 300.0, 160.0)
+    assert cr.count("paint") == 1 and cr.count("arc") == 0 and cr.count("stroke") == 0
+
+
+def test_drawing_the_preview_puts_the_natural_and_the_corrected_dots():
+    ed = SpeedEditor()
+    ed.set_curve(circle())
+    ed.apply_preset(1)
+    cr = Rec()
+    ed.draw_preview(cr, 300.0, 160.0)
+    assert cr.count("arc") == 2 * se.PREVIEW_STEPS
+    assert cr.count("fill") == se.PREVIEW_STEPS  # los grises van huecos (stroke)
+    assert cr.calls.count(("set_source_rgb", 0.85, 0.15, 0.15)) == 1  # solo el primero es rojo
+
+
+def test_the_preview_fits_the_area_keeping_the_aspect_ratio():
+    ed = SpeedEditor()
+    ed.set_curve(circle())
+    cr = Rec()
+    ed.draw_preview(cr, 400.0, 160.0)
+    xs = [c[1] for c in cr.calls if c[0] == "arc"]
+    ys = [c[2] for c in cr.calls if c[0] == "arc"]
+    assert min(xs) > 0 and max(xs) < 400.0 and min(ys) > 0 and max(ys) < 160.0
+    assert (max(xs) - min(xs)) == pytest.approx(max(ys) - min(ys), rel=0.1)  # un círculo, redondo
+
+
+def test_a_stopped_curve_draws_only_the_natural_dots():
+    ed = SpeedEditor()
+    c = circle(40)
+    c[10] = c[9]
+    ed.set_curve(c)
+    ed.apply_preset(1)
+    cr = Rec()
+    ed.draw_preview(cr, 300.0, 160.0)
+    assert cr.count("arc") == se.PREVIEW_STEPS and cr.count("fill") == 0
+
+
+def test_the_curve_is_read_between_points_and_wraps_around():
+    ed = SpeedEditor()
+    ed.set_curve(np.array([[0.0, 0.0], [8.0, 0.0], [8.0, 8.0], [0.0, 8.0]] * 2))  # 8 puntos
+    mid = ed._at_crank_fraction(np.array([0.0625]))  # medio paso entre los puntos 0 y 1
+    assert mid[0] == pytest.approx([4.0, 0.0])
+    a = ed._at_crank_fraction(np.array([0.25, 1.25, -0.75]))  # la vuelta es periódica
+    assert a[1] == pytest.approx(a[0]) and a[2] == pytest.approx(a[0])

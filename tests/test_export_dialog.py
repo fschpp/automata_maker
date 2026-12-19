@@ -315,3 +315,23 @@ def test_the_free_axles_option_survives_the_window(win_mod):
         .to_dict()
     )
     assert again.free_axles
+
+
+def test_the_preview_follows_the_mechanism_and_the_profile(circle_win):
+    win = circle_win
+    cr = _Rec()
+    win._draw_preview(None, cr, 300, 170)
+    assert sum(1 for c in cr.calls if c[0] == "arc") == 0  # sin mecanismo: solo el fondo
+    win.timed.set_selected(1)
+    cr = _Rec()
+    win._draw_preview(None, cr, 300, 170)
+    assert sum(1 for c in cr.calls if c[0] == "arc") == 48  # 24 sin corrección + 24 con ella
+    draws = win.preview_area.draws
+    win.speed_preset.set_selected(1)
+    assert win.preview_area.draws > draws  # cambiar el perfil la redibuja
+    draws = win.preview_area.draws
+    _drag(win, 5, 2.0)
+    assert win.preview_area.draws > draws  # y arrastrar un nodo también
+    draws = win.preview_area.draws
+    win.strength.set_value(10.0)
+    assert win.preview_area.draws > draws  # y cambiar la corrección

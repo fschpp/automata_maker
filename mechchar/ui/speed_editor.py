@@ -20,7 +20,7 @@ from typing import Any
 import numpy as np
 from scipy.interpolate import CubicSpline
 
-from mechchar.core.noncircular import MAX_RATIO
+from mechchar.core.noncircular import MAX_RATIO, timing_from_speed_profile
 from mechchar.core.speedprofile import (
     SpeedProfile,
     from_control_points,
@@ -33,6 +33,7 @@ NODES = 8  # nodos de control sobre el arco
 SAMPLES = 64  # muestras que se guardan en ``ExportOptions.timed_speed``
 V_MIN, V_MAX = 0.25, 4.0  # rango del eje vertical (escala logarítmica)
 GRID = (0.25, 0.5, 1.0, 2.0, 4.0)
+PREVIEW_STEPS = 24  # posiciones del marcador que muestra la vista previa (una vuelta del motor)
 GRAB_PX = 24.0  # un clic a menos de esto (en x) de un nodo lo agarra
 MARGIN = (36.0, 10.0, 10.0, 8.0)  # izquierda, derecha, arriba, abajo (px)
 FLAT_TOL = 1e-6  # nodos que difieren menos que esto (en razón) son «pareja»
@@ -247,3 +248,76 @@ class SpeedEditor:
             cr.set_source_rgb(0.1, 0.1, 0.1)
             cr.set_line_width(1.5)
             cr.stroke()
+
+    # --- vista previa del marcador ----------------------------------------------------------------
+    def _at_crank_fraction(self, frac: np.ndarray) -> np.ndarray:
+        """Puntos de la curva con la manivela en esa fracción de vuelta (periódica)."""
+        assert self.curve is not None
+        m = len(self.curve)
+        x = (np.asarray(frac, dtype=float) % 1.0) * m
+        i = np.floor(x).astype(int) % m
+        f = (x - np.floor(x))[:, None]
+        return self.curve[i] * (1.0 - f) + self.curve[(i + 1) % m] * f
+
+    def natural_points(self, n: int = PREVIEW_STEPS) -> np.ndarray | None:
+        """Dónde está el marcador a ``n`` tiempos parejos sin engranajes no circulares (la manivela
+        a ángulos parejos), o ``None`` sin curva."""
+        if self.curve is None:
+            return None
+        return self._at_crank_fraction(np.arange(n) / n)
+
+    def preview_points(self, n: int = PREVIEW_STEPS) -> np.ndarray | None:
+        """Dónde está el marcador a ``n`` tiempos parejos de la vuelta del motor con el perfil y
+        la corrección elegidos: la manivela va por ``ψ(τ) = ∫φ'``, con ``φ'`` llevado a
+        ``1 + fuerza·(φ' − 1)``, y el marcador está en la curva a ese ángulo. ``(n, 2)``, o
+        ``None`` sin curva o si la curva se detiene o retrocede."""
+        if self.curve is None:
+            return None
+        try:
+            phi = timing_from_speed_profile(self.curve, self.profile(SAMPLES).array(), 360)
+        except ValueError:
+            return None
+        eff = 1.0 + self.strength * (phi - 1.0)  # φ' en los nodos τ = k/len(eff)
+        k = len(eff)
+        psi = np.concatenate([[0.0], np.cumsum(eff) / k])  # fracción de vuelta en τ = j/k
+        tau = np.arange(n) / n * k
+        return self._at_crank_fraction(np.interp(tau, np.arange(k + 1), psi))
+
+    def draw_preview(self, cr: Any, w: float, h: float) -> None:
+        """La curva del mecanismo con ``PREVIEW_STEPS`` puntos a tiempos parejos: más juntos =
+        más lento. Círculos huecos grises: sin corrección; llenos: con ella (el primero, rojo, es
+        el comienzo de la vuelta)."""
+        cr.set_source_rgb(0.97, 0.97, 0.97)
+        cr.paint()
+        if self.curve is None:
+            return
+        pts = self.curve
+        lo, hi = pts.min(axis=0), pts.max(axis=0)
+        span = np.maximum(hi - lo, 1e-9)
+        pad = 14.0
+        scale = min((w - 2 * pad) / span[0], (h - 2 * pad) / span[1])
+        ox = (w - span[0] * scale) / 2.0
+        oy = (h + span[1] * scale) / 2.0  # y hacia arriba, como en el lienzo
+
+        def xy(p: np.ndarray) -> tuple[float, float]:
+            return ox + (p[0] - lo[0]) * scale, oy - (p[1] - lo[1]) * scale
+
+        cr.set_line_width(1.5)
+        cr.set_source_rgb(0.65, 0.65, 0.65)
+        for i, p in enumerate(np.vstack([pts, pts[:1]])):
+            (cr.move_to if i == 0 else cr.line_to)(*xy(p))
+        cr.stroke()
+        nat = self.natural_points()
+        if nat is not None:
+            cr.set_source_rgb(0.55, 0.55, 0.55)
+            cr.set_line_width(1.0)
+            for p in nat:
+                cr.arc(*xy(p), 2.5, 0.0, 2.0 * math.pi)
+                cr.stroke()
+        pre = self.preview_points()
+        if pre is None:
+            return
+        for k, p in enumerate(pre):
+            cr.set_source_rgb(*((0.85, 0.15, 0.15) if k == 0 else (0.15, 0.40, 0.75)))
+            cr.arc(*xy(p), 3.5 if k else 4.5, 0.0, 2.0 * math.pi)
+            cr.fill()
