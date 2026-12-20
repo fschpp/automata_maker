@@ -335,3 +335,140 @@ def test_the_preview_follows_the_mechanism_and_the_profile(circle_win):
     draws = win.preview_area.draws
     win.strength.set_value(10.0)
     assert win.preview_area.draws > draws  # y cambiar la corrección
+
+
+# ---- «Ver capas en 3D» ----------------------------------------------------------------------
+
+
+class _LayerWin:
+    """Una ``LayerWindow`` de mentira que anota cómo la abren."""
+
+    made: list = []
+
+    def __init__(self, app, res):
+        self.app, self.res, self.parent, self.shown = app, res, None, False
+        _LayerWin.made.append(self)
+
+    def set_transient_for(self, parent):
+        self.parent = parent
+
+    def present(self):
+        self.shown = True
+
+
+def _layers(ok=True, problems=(), notes=()):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        ok=ok, plan=SimpleNamespace(n_layers=3, problems=problems), total_height=4.5, notes=notes
+    )
+
+
+@pytest.fixture
+def view_win(win_mod, monkeypatch):
+    _LayerWin.made = []
+    monkeypatch.setattr(win_mod, "LayerWindow", _LayerWin)
+    return win_mod
+
+
+def test_the_layers_button_opens_the_3d_window_with_the_options_of_the_window(
+    view_win, monkeypatch
+):
+    seen = {}
+
+    def fake_solve(rig, options):
+        seen["options"] = options
+        seen["button_during"] = win.view_button.get_sensitive()
+        seen["busy_during"] = win.busy
+        return _layers()
+
+    monkeypatch.setattr(view_win, "solve_export_layers", fake_solve)
+    win = view_win.ExportWindow(None, rig="el rig")
+    win.free_axles.set_active(True)
+    win.start_view(threaded=False)
+    assert seen["options"] == win.options() and seen["options"].free_axles
+    assert (
+        seen["busy_during"] and not seen["button_during"]
+    )  # mientras arma, no se aprieta otra vez
+    (shown,) = _LayerWin.made
+    assert shown.shown and shown.parent is win and shown.res.plan.n_layers == 3
+    assert not win.busy and win.view_button.get_sensitive() and win.export_button.get_sensitive()
+    assert "3 capas" in win.status.get_text() and "4.50" in win.status.get_text()
+    assert win.layer_window is shown
+
+
+def test_the_notes_of_the_layers_are_shown_in_the_status(view_win, monkeypatch):
+    monkeypatch.setattr(
+        view_win,
+        "solve_export_layers",
+        lambda rig, o: _layers(notes=("se resolvió sin el orden z",)),
+    )
+    win = view_win.ExportWindow(None, rig=object())
+    win.start_view(threaded=False)
+    assert "se resolvió sin el orden z" in win.status.get_text()
+
+
+def test_when_there_are_no_possible_layers_it_says_why_and_opens_nothing(view_win, monkeypatch):
+    monkeypatch.setattr(
+        view_win,
+        "solve_export_layers",
+        lambda rig, o: _layers(ok=False, problems=("no cabe", "otro")),
+    )
+    win = view_win.ExportWindow(None, rig=object())
+    win.start_view(threaded=False)
+    assert win.status.get_text() == "No hay capas posibles: no cabe; otro"
+    assert _LayerWin.made == [] and win.layer_window is None
+    assert not win.busy and win.view_button.get_sensitive()
+
+
+@pytest.mark.parametrize("exc", [ValueError("rig malo"), ImportError("falta ortools")])
+def test_an_error_arming_the_layers_is_shown_and_the_window_stays_usable(
+    view_win, monkeypatch, exc
+):
+    def boom(rig, options):
+        raise exc
+
+    monkeypatch.setattr(view_win, "solve_export_layers", boom)
+    win = view_win.ExportWindow(None, rig=object())
+    win.start_view(threaded=False)
+    assert win.status.get_text() == f"No se pudieron armar las capas: {exc}"
+    assert _LayerWin.made == [] and not win.busy
+    assert win.view_button.get_sensitive() and win.export_button.get_sensitive()
+
+
+def test_a_second_request_is_ignored_while_the_window_is_busy(view_win, monkeypatch):
+    monkeypatch.setattr(view_win, "solve_export_layers", lambda rig, o: _layers())
+    win = view_win.ExportWindow(None, rig=object())
+    win.busy = True
+    win.status.set_text("igual")
+    win.start_view(threaded=False)
+    assert win.status.get_text() == "igual" and _LayerWin.made == []
+
+
+def test_bad_options_are_reported_before_arming_anything(view_win, monkeypatch):
+    called = []
+    monkeypatch.setattr(
+        view_win, "solve_export_layers", lambda rig, o: called.append(o) or _layers()
+    )
+    win = view_win.ExportWindow(None, rig=object())
+    monkeypatch.setattr(win, "options", lambda: (_ for _ in ()).throw(ValueError("mal")))
+    win.start_view(threaded=False)
+    assert win.status.get_text() == "Opciones que no valen: mal"
+    assert called == [] and not win.busy
+
+
+def test_the_button_click_starts_the_view(view_win, monkeypatch):
+    monkeypatch.setattr(view_win, "solve_export_layers", lambda rig, o: _layers())
+    win = view_win.ExportWindow(None, rig=object())
+    monkeypatch.setattr(win, "start_view", lambda: _LayerWin.made.append("clic"))
+    win._on_view_clicked(win.view_button)
+    assert _LayerWin.made == ["clic"]
+
+
+def test_the_3d_window_belongs_to_the_application_of_the_export_window(win_mod, monkeypatch):
+    _LayerWin.made = []
+    monkeypatch.setattr(win_mod, "LayerWindow", _LayerWin)
+    monkeypatch.setattr(win_mod, "solve_export_layers", lambda rig, o: _layers())
+    win = win_mod.ExportWindow("la aplicación", rig=object())
+    win.start_view(threaded=False)
+    assert _LayerWin.made[0].app == "la aplicación"

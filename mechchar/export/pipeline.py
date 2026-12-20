@@ -142,6 +142,44 @@ class ExportReport:
         return "\n".join(lines)
 
 
+def solve_export_layers(rig: Any, options: ExportOptions | None = None) -> Any:
+    """Las capas del rig tal como las arma el export con ``options`` (el tren de engranajes con el
+    tiempo no circular, las paredes y las medidas de fabricación): un ``RigLayers`` (``ok`` dice si
+    hay solución). Lo usan el export y la vista 3D de capas. Lanza ``ValueError`` si las opciones
+    o el rig no valen e ``ImportError`` si faltan las dependencias de capas."""
+    from mechchar.core.layerbuild import plan_input_train
+    from mechchar.core.layerplan import solve_rig_layers
+    from mechchar.export.stl import fabrication_kwargs
+
+    opts = options if options is not None else ExportOptions()
+    timing = None
+    if opts.timed_mechanism is not None:
+        from mechchar.core.noncircular import timing_for_mechanism
+
+        k = opts.timed_mechanism
+        speed = None if opts.timed_speed is None else np.asarray(opts.timed_speed, float)
+        ratio = timing_for_mechanism(rig, k, speed)
+        timing = {k: 1.0 + opts.timed_strength * (ratio - 1.0)}
+    train, axes = plan_input_train(rig, opts.input_side, timed=opts.timed_mechanism)
+    return solve_rig_layers(
+        rig,
+        train,
+        axes,
+        n_steps=opts.n_steps,
+        gear_profile=opts.gear_profile,
+        support_walls=opts.free_axles and opts.walls is not None,
+        timing=timing,
+        **fabrication_kwargs(
+            opts.scale_mm,
+            pin_diameter_mm=opts.pin_diameter_mm,
+            thickness_mm=opts.thickness_mm,
+            clearance_mm=opts.clearance_mm,
+            min_wall_mm=opts.min_wall_mm,
+            rod_diameter_mm=opts.rod_diameter_mm,
+        ),
+    )
+
+
 def export_rig(rig: Any, out_dir: str | Path, options: ExportOptions | None = None) -> ExportReport:
     """Exporta ``rig`` a ``out_dir`` (piezas, pasadores, ejes, paredes, placas y manifiesto).
 
@@ -152,41 +190,15 @@ def export_rig(rig: Any, out_dir: str | Path, options: ExportOptions | None = No
     out = str(out_dir)
     opts = options if options is not None else ExportOptions()
     try:
-        from mechchar.core.layerbuild import plan_input_train
-        from mechchar.core.layerplan import solve_rig_layers
+        import mechchar.core.layerplan  # noqa: F401  (si falta ortools se dice acá, con las demás)
         from mechchar.export.plate import build_plates, write_plates
-        from mechchar.export.stl import build_export, fabrication_kwargs, write_export
+        from mechchar.export.stl import build_export, write_export
     except ImportError as exc:
         return ExportReport(
             out, error=f'faltan dependencias ({exc}); instalá "mechchar[layers,export]"'
         )
     try:
-        timing = None
-        if opts.timed_mechanism is not None:
-            from mechchar.core.noncircular import timing_for_mechanism
-
-            k = opts.timed_mechanism
-            speed = None if opts.timed_speed is None else np.asarray(opts.timed_speed, float)
-            ratio = timing_for_mechanism(rig, k, speed)
-            timing = {k: 1.0 + opts.timed_strength * (ratio - 1.0)}
-        train, axes = plan_input_train(rig, opts.input_side, timed=opts.timed_mechanism)
-        res = solve_rig_layers(
-            rig,
-            train,
-            axes,
-            n_steps=opts.n_steps,
-            gear_profile=opts.gear_profile,
-            support_walls=opts.free_axles and opts.walls is not None,
-            timing=timing,
-            **fabrication_kwargs(
-                opts.scale_mm,
-                pin_diameter_mm=opts.pin_diameter_mm,
-                thickness_mm=opts.thickness_mm,
-                clearance_mm=opts.clearance_mm,
-                min_wall_mm=opts.min_wall_mm,
-                rod_diameter_mm=opts.rod_diameter_mm,
-            ),
-        )
+        res = solve_export_layers(rig, opts)
         if not res.ok:
             return ExportReport(out, error="no hay capas posibles: " + "; ".join(res.plan.problems))
         exp = build_export(

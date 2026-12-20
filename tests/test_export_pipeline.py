@@ -135,3 +135,101 @@ def test_from_dict_ignores_unknown_keys_and_rejects_bad_values():
     for bad in ({"scale_mm": -1.0}, {"walls": "left"}, {"scale_mm": "mucho"}, [], None):
         with pytest.raises(ValueError):
             ExportOptions.from_dict(bad)
+
+
+# --- capas sin escribir archivos (vista 3D) ------------------------------------------------------
+
+
+def test_the_layers_are_the_ones_the_export_writes(biped_rig, tmp_path):  # noqa: F811
+    from mechchar.export.pipeline import solve_export_layers
+
+    res = solve_export_layers(biped_rig)
+    rep = export_rig(biped_rig, tmp_path)
+    assert res.ok and res.plan.n_layers == rep.n_layers == 9
+    assert len(res.bodies) == len(res.problem.bodies) > 0
+    assert solve_export_layers(biped_rig, ExportOptions()).plan.n_layers == 9  # opciones explícitas
+
+
+def test_computing_the_layers_writes_nothing(biped_rig, tmp_path, monkeypatch):  # noqa: F811
+    from mechchar.export.pipeline import solve_export_layers
+
+    monkeypatch.chdir(tmp_path)
+    solve_export_layers(biped_rig)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_the_layers_follow_the_options_like_the_export_does(biped_rig, tmp_path):  # noqa: F811
+    from mechchar.export.pipeline import solve_export_layers
+
+    for opts in (
+        ExportOptions(input_side="left"),
+        ExportOptions(timed_mechanism=0, timed_strength=0.4),
+        ExportOptions(thickness_mm=2.0, scale_mm=36.0),
+    ):
+        res = solve_export_layers(biped_rig, opts)
+        rep = export_rig(biped_rig, tmp_path / str(abs(hash(opts))), opts)
+        assert rep.error is None, rep.error
+        assert res.ok and res.plan.n_layers == rep.n_layers
+
+
+def test_asking_for_walls_changes_the_problem_the_same_way_as_in_the_export(biped_rig):  # noqa: F811
+    from dataclasses import replace
+
+    from mechchar.export.pipeline import solve_export_layers
+
+    plain = solve_export_layers(biped_rig, ExportOptions())
+    strict = solve_export_layers(biped_rig, replace(ExportOptions(), free_axles=True))
+    assert not any(p.open_end for p in plain.problem.pins if len(p.members) > 1)
+    assert sum(p.open_end for p in strict.problem.pins) > sum(
+        p.open_end for p in plain.problem.pins
+    )
+
+
+def test_a_timed_mechanism_that_does_not_exist_is_a_value_error(biped_rig):  # noqa: F811
+    from mechchar.export.pipeline import solve_export_layers
+
+    with pytest.raises((ValueError, IndexError)):
+        solve_export_layers(biped_rig, ExportOptions(timed_mechanism=9))
+
+
+def test_a_missing_layer_dependency_is_still_reported_by_the_export(
+    biped_rig,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+):
+    import sys
+
+    monkeypatch.setitem(sys.modules, "mechchar.core.layerplan", None)  # el import falla
+    rep = export_rig(biped_rig, tmp_path)
+    assert rep.error is not None and "dependencias" in rep.error
+
+
+def _signature(res):
+    """Dónde cae cada pieza (centro de su contorno en el primer paso)."""
+    return {
+        b.name: tuple(round(float(v), 6) for v in b.shapes[0].mean(axis=0))
+        for b in res.problem.bodies
+    }
+
+
+def test_the_input_side_moves_the_input_gears(biped_rig):  # noqa: F811
+    from mechchar.export.pipeline import solve_export_layers
+
+    right = _signature(solve_export_layers(biped_rig, ExportOptions(input_side="right")))
+    left = _signature(solve_export_layers(biped_rig, ExportOptions(input_side="left")))
+    assert right.keys() == left.keys() and right != left
+
+
+def test_the_timed_mechanism_and_its_strength_reach_the_shapes(biped_rig):  # noqa: F811
+    from mechchar.export.pipeline import solve_export_layers
+
+    def shapes(opts):
+        res = solve_export_layers(biped_rig, opts)
+        return [tuple(float(s.sum()) for s in b.shapes) for b in res.problem.bodies]
+
+    plain = shapes(ExportOptions())
+    soft = shapes(ExportOptions(timed_mechanism=0, timed_strength=0.2))
+    hard = shapes(ExportOptions(timed_mechanism=0, timed_strength=0.5))
+    assert (
+        plain != soft and soft != hard
+    )  # la corrección cambia los engranajes, y su fuerza también

@@ -18,7 +18,13 @@ from dataclasses import replace  # noqa: E402
 from gi.repository import GLib, Gtk  # noqa: E402
 
 from mechchar.core.noncircular import marker_curve  # noqa: E402
-from mechchar.export.pipeline import ExportOptions, ExportReport, export_rig  # noqa: E402
+from mechchar.export.pipeline import (  # noqa: E402
+    ExportOptions,
+    ExportReport,
+    export_rig,
+    solve_export_layers,
+)
+from mechchar.ui.layer_dialog import LayerWindow  # noqa: E402
 from mechchar.ui.speed_editor import PRESET_NAMES, SpeedEditor  # noqa: E402
 
 WALL_CHOICES: tuple[tuple[str, str | None], ...] = (
@@ -184,6 +190,14 @@ class ExportWindow(Gtk.ApplicationWindow):
             "Elige la carpeta y escribe las piezas, las placas y el manifiesto"
         )
         self.export_button.connect("clicked", self._on_export_clicked)
+        self.view_button = Gtk.Button(label="Ver capas en 3D")
+        self.view_button.set_tooltip_text(
+            "Arma las capas con estas opciones (sin escribir archivos) y las muestra apiladas, "
+            "para girarlas y revisarlas antes de exportar."
+        )
+        self.view_button.connect("clicked", self._on_view_clicked)
+        self._app = app
+        self.layer_window: Any = None
         self.status = Gtk.Label(
             label="Elegí las opciones y la carpeta donde escribir.", xalign=0.0, wrap=True
         )
@@ -200,6 +214,7 @@ class ExportWindow(Gtk.ApplicationWindow):
             self.keyed,
             self.single,
             self.free_axles,
+            self.view_button,
             self.export_button,
             self.status,
         ):
@@ -347,6 +362,55 @@ class ExportWindow(Gtk.ApplicationWindow):
             threading.Thread(target=work, daemon=True).start()
         else:
             work()
+
+    # --- capas en 3D ------------------------------------------------------------------------------
+    def _on_view_clicked(self, _button: Gtk.Button) -> None:
+        self.start_view()
+
+    def start_view(self, threaded: bool = True) -> None:
+        """Arma las capas con las opciones de la ventana y abre «Capas en 3D»; con ``threaded`` en
+        otro hilo para no congelar la ventana."""
+        if self.busy:
+            return
+        try:
+            options = self.options()
+        except ValueError as exc:
+            self.status.set_text(f"Opciones que no valen: {exc}")
+            return
+        self.busy = True
+        self.view_button.set_sensitive(False)
+        self.export_button.set_sensitive(False)
+        self.status.set_text("Armando las capas… (puede tardar unos segundos)")
+
+        def work() -> None:
+            try:
+                res, error = solve_export_layers(self.rig, options), None
+            except (ValueError, ImportError) as exc:
+                res, error = None, str(exc)
+            GLib.idle_add(self._on_view_done, res, error)
+
+        if threaded:
+            threading.Thread(target=work, daemon=True).start()
+        else:
+            work()
+
+    def _on_view_done(self, res: Any, error: str | None) -> bool:
+        self.busy = False
+        self.view_button.set_sensitive(True)
+        self.export_button.set_sensitive(True)
+        if error is not None:
+            self.status.set_text(f"No se pudieron armar las capas: {error}")
+        elif not res.ok:
+            self.status.set_text("No hay capas posibles: " + "; ".join(res.plan.problems))
+        else:
+            self.layer_window = LayerWindow(self._app, res)
+            self.layer_window.set_transient_for(self)
+            self.layer_window.present()
+            note = f" ({'; '.join(res.notes)})" if res.notes else ""
+            self.status.set_text(
+                f"Capas armadas: {res.plan.n_layers} capas, {res.total_height:.2f} de alto{note}."
+            )
+        return False  # GLib.SOURCE_REMOVE
 
     def _on_done(self, report: ExportReport) -> bool:
         self.busy = False
