@@ -24,6 +24,10 @@ distancias y se absorbe la holgura con engranajes intermedios, que se colocan fu
   en un mismo eje es imposible.
 * **Módulo**: uno solo para toda la red. Si no se da, sale de las distancias: los engranajes de
   los extremos ocupan el 80 % de la menor distancia entre ejes unidos.
+* **Restricciones duras**: ``extend_train`` agrega ejes a una red ya planificada sin tocar nada de
+  lo que tiene (módulo, dientes, engranajes y capas quedan fijos), como pide el paper: lo ya
+  optimizado pasa a ser una restricción dura para los pasos siguientes. ``plan_train`` sobre todos
+  los ejes, en cambio, recalcula todo.
 """
 
 from __future__ import annotations
@@ -396,6 +400,29 @@ def _direct_pair(
     return None
 
 
+def _find_chain(
+    pa: Axis,
+    pb: Axis,
+    ks: Sequence[int],
+    z_end: int,
+    module: float,
+    layer_pitch: float,
+    placed: Mapping[int, list[Gear]],
+) -> tuple[int, list[Gear]] | None:
+    """La primera capa y cadena de engranajes que une ``pa`` con ``pb`` probando cada cantidad de
+    intermedios de ``ks`` en orden, sin pisar lo ya puesto en cada capa (``placed``)."""
+    for k_try in ks:
+        if _connection_chain(pa, pb, z_end, module, 0.0, k_try, []) is None:
+            continue  # esa cantidad de intermedios no cierra ni con la capa vacía
+        for layer in range(MAX_LAYERS):
+            full = _connection_chain(
+                pa, pb, z_end, module, layer * layer_pitch, k_try, placed.get(layer, [])
+            )
+            if full is not None:
+                return layer, full
+    return None
+
+
 def _plan_unique(
     axes: Sequence[Axis],
     root: int,
@@ -454,19 +481,7 @@ def _plan_unique(
             ks = [k]
         else:
             ks = [intermediates_for(same, 0), intermediates_for(same, 0) + 2]
-        chain_found: tuple[int, list[Gear]] | None = None
-        for k_try in ks:
-            if _connection_chain(axes[a], axes[b], z_end, m, 0.0, k_try, []) is None:
-                continue  # esa cantidad de intermedios no cierra ni con la capa vacía
-            for layer in range(MAX_LAYERS):
-                full = _connection_chain(
-                    axes[a], axes[b], z_end, m, layer * layer_pitch, k_try, placed.get(layer, [])
-                )
-                if full is not None:
-                    chain_found = (layer, full)
-                    break
-            if chain_found is not None:
-                break
+        chain_found = _find_chain(axes[a], axes[b], ks, z_end, m, layer_pitch, placed)
         if chain_found is None:
             problems.append(
                 f"no se pudo unir {axes[a].name!r} con {axes[b].name!r} con módulo {m:g}"
@@ -477,6 +492,103 @@ def _plan_unique(
         placed.setdefault(layer, []).extend(full)
         connections.append(Connection(a, b, tuple(full), layer, same))
     return GearTrain(axes, root, m, z_end, tuple(connections), tuple(problems))
+
+
+def extend_train(
+    train: GearTrain,
+    new_axes: Sequence[Axis],
+    *,
+    parents: Mapping[int, int] | None = None,
+    layer_pitch: float = 1.0,
+) -> GearTrain:
+    """Agrega ejes a una red ya planificada **sin tocar nada de lo que ya tiene**.
+
+    Es la regla del paper (§6.1): el resultado de cada optimización de engranajes se agrega al
+    ensamblaje y los parámetros de todos los engranajes que intervinieron pasan a ser
+    restricciones duras para los pasos siguientes. Acá: las conexiones de ``train`` se copian
+    tal cual (mismos objetos), y cada eje nuevo se une a la red con engranajes **nuevos** del
+    mismo módulo y los mismos dientes en los extremos, sin pisar los que ya están.
+
+    Con ``plan_train`` sobre todos los ejes, en cambio, un eje nuevo más cerca de otro que los
+    anteriores achica el módulo común y cambia todos los engranajes. Acá, si el eje nuevo no
+    cabe con lo ya fijado, la conexión no aparece y queda en ``problems``; recalcular todo con
+    ``plan_train`` es una decisión aparte.
+
+    Los ejes nuevos van después de los de ``train`` (sus índices siguen a los de ``train.axes``).
+    ``parents`` fija a qué eje se une cada nuevo (``{índice del nuevo: índice del eje al que se
+    une}``); si no se da, se une al más cercano de los que ya están unidos, de a uno, el más
+    cercano primero. Un eje nuevo que coincide con uno existente comparte su eje (sin
+    engranajes; si pide el sentido contrario es un problema), como en ``plan_train``. Si
+    ``train`` todavía no tiene conexiones no hay nada que fijar y se planifica todo de nuevo."""
+    new_axes = tuple(new_axes)
+    if not new_axes:
+        return train
+    n_old = len(train.axes)
+    axes = (*train.axes, *new_axes)
+    _check_axes(axes)
+    n = len(axes)
+    parents = dict(parents or {})
+    for c, p in parents.items():
+        if not (n_old <= c < n):
+            raise ValueError(f"el eje {c} no es uno de los nuevos ({n_old} a {n - 1})")
+        if not (0 <= p < n) or p == c:
+            raise ValueError(f"el eje {c} no se puede unir con {p}")
+    rep = representatives(axes)
+    for c, p in parents.items():
+        if rep[c] == rep[p]:
+            raise ValueError(f"los ejes {c} y {p} coinciden: ya comparten el eje")
+    if not train.connections:  # sin engranajes todavía: no hay nada que fijar
+        links = None
+        if parents:
+            links = complete_links(axes, [(p, c) for c, p in parents.items()])
+        return plan_train(axes, train.root, layer_pitch=layer_pitch, links=links)
+
+    unique = sorted(set(rep))
+    shared = tuple(tuple(i for i in range(n) if rep[i] == r) for r in unique if rep.count(r) > 1)
+    problems = list(train.problems)
+    for group in shared:
+        if group[-1] >= n_old and len({axes[i].same_direction for i in group}) > 1:
+            names = ", ".join(repr(axes[i].name) for i in group)
+            problems.append(
+                f"los ejes {names} coinciden pero piden girar en sentidos opuestos: en un mismo "
+                "eje no se puede; hay que separarlos"
+            )
+    m, z_end = train.module, train.end_teeth
+    placed: dict[int, list[Gear]] = {}
+    for c in train.connections:
+        placed.setdefault(c.layer, []).extend(c.gears)
+    connected = {rep[train.root]} | {x for c in train.connections for x in (c.a, c.b)}
+    pending = [r for r in unique if r >= n_old and r == rep[r]]
+    wanted = {rep[c]: rep[p] for c, p in parents.items()}
+    connections = list(train.connections)
+    while pending:
+        forced = [(c, wanted[c]) for c in pending if wanted.get(c) in connected]
+        if forced:
+            child, parent = forced[0]
+        else:
+            free = [c for c in pending if c not in wanted]
+            if not free:
+                names = ", ".join(repr(axes[c].name) for c in pending)
+                problems.append(f"no se pudo unir {names}: el eje al que se piden unidos no se une")
+                break
+            _, child, parent = min(
+                (_distance(axes[c], axes[q]), c, q) for c in free for q in sorted(connected)
+            )
+        pending.remove(child)
+        same = axes[parent].same_direction == axes[child].same_direction
+        ks = [intermediates_for(same, 0), intermediates_for(same, 0) + 2]
+        found = _find_chain(axes[parent], axes[child], ks, z_end, m, layer_pitch, placed)
+        if found is None:
+            problems.append(
+                f"no se pudo unir {axes[child].name!r} con {axes[parent].name!r} sin cambiar los "
+                f"engranajes ya fijados (módulo {m:g}, {z_end} dientes en los extremos)"
+            )
+            continue
+        layer, gears = found
+        placed.setdefault(layer, []).extend(gears)
+        connections.append(Connection(parent, child, tuple(gears), layer, same))
+        connected.add(child)
+    return GearTrain(axes, train.root, m, z_end, tuple(connections), tuple(problems), shared)
 
 
 # --- verificación ------------------------------------------------------------------------------
