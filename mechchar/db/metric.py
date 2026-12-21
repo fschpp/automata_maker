@@ -11,7 +11,8 @@ como números complejos). Para cada desplazamiento s la rotación óptima es arg
 
 Diferencias con el plan: se normaliza por el radio RMS (no por l_max), porque deja Σ|a|² = N y
 simplifica la fórmula; no se alinea por PCA (inestable en curvas casi circulares): la rotación se
-optimiza dentro de la métrica. Los coeficientes son fijos (el entrenamiento queda para después).
+optimiza dentro de la métrica. Los coeficientes de esta consulta son fijos; el entrenamiento
+del paper (§5.2) está en ``metric_train``.
 """
 
 from __future__ import annotations
