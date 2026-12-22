@@ -10,7 +10,7 @@ import gi
 import numpy as np
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import GLib, Gtk  # noqa: E402
+from gi.repository import Gio, GLib, Gtk  # noqa: E402
 
 from mechchar.core.actuation import (  # noqa: E402
     ActuationAdvice,
@@ -29,6 +29,12 @@ from mechchar.core.character import (  # noqa: E402
     leg_refs,
     merge_override,
     prefix_pose,
+)
+from mechchar.core.charfile import (  # noqa: E402
+    CharacterFile,
+    character_from_data,
+    custom_spec,
+    load_character_file,
 )
 from mechchar.core.gearedit import GearNetModel  # noqa: E402
 from mechchar.core.gearlink import plan_rig_train  # noqa: E402
@@ -107,6 +113,7 @@ SCENES = ("Curva libre", "Pierna de prueba", "Bípedo", "Pushing Man")
 SCENE_SPECS = {1: LEG_SPEC, 2: LEG_SPEC, 3: PUSHING_MAN_SPEC}  # personaje de cada escena
 LEG_PREFIXES = ("l_", "r_")
 GAIT_PHASES = (0.0, 0.5)  # marcha alternada: una pierna medio ciclo detrás de la otra
+CUSTOM_SCENE = len(SCENES)  # «Mi personaje»: entra en el selector al cargar el primero
 
 
 def family_label(name: str) -> str:
@@ -167,6 +174,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.advice: ActuationAdvice | None = None
         # Cambios del usuario sobre las piezas (z y fijas) de la pierna sola; el bípedo los hereda.
         self.part_overrides: tuple[PartOverride, ...] = ()
+        self.custom: CharacterFile | None = None  # el de «Abrir personaje»
+        self._custom_spec: CharacterSpec | None = None
         self._updating_part_controls = False
         self._suggest_i = 0
         self._updating_mode = False
@@ -398,7 +407,13 @@ class MainWindow(Gtk.ApplicationWindow):
         self.redo_button = Gtk.Button(label="↷")
         self.redo_button.set_tooltip_text("Rehacer (Ctrl+Mayús+Z o Ctrl+Y)")
         self.redo_button.connect("clicked", lambda _b: self._redo())
-        for widget in (self.open_button, self.save_button, self.undo_button, self.redo_button):
+        self.character_button = Gtk.Button(label="Abrir personaje")
+        self.character_button.set_tooltip_text("Cargar tu propio personaje desde un SVG o un JSON")
+        self.character_button.connect("clicked", lambda _b: self._on_open_character())
+        for widget in (
+            self.open_button, self.save_button, self.character_button, self.undo_button,
+            self.redo_button,
+        ):  # fmt: skip
             header.pack_start(widget)
         self.set_titlebar(header)
         shortcuts = Gtk.ShortcutController()
@@ -843,8 +858,8 @@ class MainWindow(Gtk.ApplicationWindow):
         rig = self._export_rig()
         if rig is None:
             self.status.set_text(
-                "Ajustá un mecanismo a un personaje (pierna de prueba, bípedo o Pushing Man) "
-                "para poder exportarlo."
+                "Ajustá un mecanismo a un personaje (el tuyo o uno de ejemplo) para poder "
+                "exportarlo."
             )
             return
         from mechchar.ui.export_dialog import ExportWindow
@@ -918,10 +933,11 @@ class MainWindow(Gtk.ApplicationWindow):
         self.biped = index == 2
         self.phase_row.set_visible(self.biped)
         vp = self.canvas.viewport
-        self.spec = SCENE_SPECS.get(index, LEG_SPEC)
+        spec = self._custom_spec if index == CUSTOM_SCENE else SCENE_SPECS.get(index)
+        self.spec = spec or LEG_SPEC
         self.attach_ref, self.marker_ref, self._suggest_i = self.spec.attach, self.spec.marker, 0
         self.part_overrides = ()
-        if index in SCENE_SPECS:
+        if spec is not None:
             self._rebuild_leg_families()
             cx, cy, ea, eb = self.spec.ellipse
             self.editor.points = default_points(8, ea, eb, (cx, cy))
@@ -979,6 +995,9 @@ class MainWindow(Gtk.ApplicationWindow):
             self.part_overrides if self.leg_families else (),
             self.input_side,
             None if self.export_options is None else self.export_options.to_dict(),
+            self.custom.data
+            if self.custom is not None and self.scene_dropdown.get_selected() == CUSTOM_SCENE
+            else None,
         )
 
     def _commit(self, key: str | None = None) -> None:
@@ -1034,7 +1053,12 @@ class MainWindow(Gtk.ApplicationWindow):
         """Lleva la ventana a la foto ``state`` (sin registrar un cambio nuevo)."""
         self._restoring = True
         try:
-            if state.scene != self.scene_dropdown.get_selected():
+            reload = False  # otro personaje propio: hay que rearmar la escena aunque sea la misma
+            data = state.character
+            if data is not None and (self.custom is None or self.custom.data != data):
+                self._use_character(character_from_data(data))
+                reload = True
+            if reload or state.scene != self.scene_dropdown.get_selected():
                 self.scene_dropdown.set_selected(state.scene)
                 self.set_scene(state.scene)
             else:
@@ -1135,10 +1159,62 @@ class MainWindow(Gtk.ApplicationWindow):
             return  # canceló
         self.open_from(path)
 
+    # --- personaje propio ----------------------------------------------------
+    def _on_open_character(self) -> None:
+        if self.runner.busy:
+            self.status.set_text("Esperá a que termine el ajuste para abrir un personaje.")
+            return
+        dialog = Gtk.FileDialog()
+        dialog.set_title("Abrir personaje")
+        only = Gtk.FileFilter()
+        only.set_name("Personaje (SVG o JSON)")
+        only.add_pattern("*.svg")
+        only.add_pattern("*.json")
+        filters = Gio.ListStore.new(Gtk.FileFilter)
+        filters.append(only)
+        dialog.set_filters(filters)
+        dialog.open(self, None, self._on_character_chosen)
+
+    def _on_character_chosen(self, dialog: Gtk.FileDialog, result: Any) -> None:
+        try:
+            path = dialog.open_finish(result).get_path()
+        except GLib.Error:
+            return  # canceló
+        self.open_character(path)
+
+    def _use_character(self, loaded: CharacterFile) -> None:
+        if self._custom_spec is None:  # primera vez: aparece «Mi personaje» en el selector
+            self.scene_dropdown.get_model().append("Mi personaje")
+        self.custom, self._custom_spec = loaded, custom_spec(loaded)
+
+    def open_character(self, path: str) -> bool:
+        """Carga un personaje propio y pasa a su escena (se puede deshacer). Si el archivo no
+        sirve deja todo como estaba y dice por qué."""
+        try:
+            loaded = load_character_file(path)
+        except (OSError, ValueError) as exc:
+            self.status.set_text(f"No se pudo abrir el personaje: {exc}")
+            return False
+        self._use_character(loaded)
+        self._restoring = True  # que el selector no registre un cambio por su cuenta
+        try:
+            self.scene_dropdown.set_selected(CUSTOM_SCENE)
+            self.set_scene(CUSTOM_SCENE)
+        finally:
+            self._restoring = False
+        self._commit()
+        if loaded.warnings:
+            self.status.set_text("Cargado con avisos: " + " ".join(loaded.warnings))
+        return True
+
     def open_from(self, path: str) -> bool:
         """Abre un proyecto; si el archivo no sirve deja todo como estaba y lo avisa."""
         try:
             state = load_project(path)
+            if state.character is not None:
+                character_from_data(state.character)  # si no sirve, no se toca nada
+            elif state.scene == CUSTOM_SCENE:
+                raise ValueError("al proyecto le falta su personaje")
         except (OSError, ValueError) as exc:
             self.status.set_text(f"No se pudo abrir el proyecto: {exc}")
             return False

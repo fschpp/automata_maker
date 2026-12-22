@@ -105,6 +105,9 @@ class ProjectState:
     # las traen y se abren con las de siempre. Acá solo se comprueba que sea un diccionario; la
     # ventana las valida al cargarlas.
     export_options: dict[str, Any] | None = None
+    # El personaje cargado con «Abrir personaje» (``CharacterFile.data``), solo en la escena «Mi
+    # personaje». Va entero dentro del proyecto: se abre aunque el archivo original ya no esté.
+    character: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         if self.scene < 0:
@@ -129,6 +132,8 @@ class ProjectState:
             or not all(isinstance(k, str) for k in self.export_options)
         ):
             raise ValueError("las opciones de exportación tienen que ser un diccionario")
+        if self.character is not None and not isinstance(self.character, dict):
+            raise ValueError("el personaje del proyecto tiene que ser un diccionario")
         names = [ov.name for ov in self.parts]
         if len(set(names)) != len(names):
             raise ValueError("hay dos cambios para la misma pieza")
@@ -155,6 +160,7 @@ class ProjectState:
             "parts": [ov.to_dict() for ov in self.parts],
             "input_side": self.input_side,
             "export_options": self.export_options,
+            "character": self.character,
         }
 
     @classmethod
@@ -188,6 +194,7 @@ class ProjectState:
                 tuple(PartOverride.from_dict(ov) for ov in d.get("parts") or ()),
                 d.get("input_side", "right"),
                 d.get("export_options"),
+                d.get("character"),
             )
         except (KeyError, TypeError, AttributeError) as exc:
             raise ValueError(f"proyecto incompleto o mal formado ({exc!r})") from exc
