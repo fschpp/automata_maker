@@ -64,7 +64,7 @@ class SpeedEditor:
     # --- datos --------------------------------------------------------------------------------
     @property
     def is_flat(self) -> bool:
-        return float(self.nodes.max() / self.nodes.min()) < 1.0 + FLAT_TOL
+        return float(np.max(self.nodes) / np.min(self.nodes)) < 1.0 + FLAT_TOL
 
     def profile(self, n: int = SAMPLES) -> SpeedProfile:
         """El perfil (normalizado a promedio 1) que dan los nodos."""

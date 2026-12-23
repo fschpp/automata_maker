@@ -172,10 +172,11 @@ class GearedFiveBarFamily:
         keep = np.where(valid)[0]
         if keep.size == 0:
             return None
-        r1, r2, l1, l2, tx, ty, ratio, delta, br = (
-            a[keep] for a in (r1, r2, l1, l2, tx, ty, ratio, delta, br)
+        r1, r2, l1, l2, tx, ty, ratio, delta = (
+            a[keep] for a in (r1, r2, l1, l2, tx, ty, ratio, delta)
         )
-        extent = np.maximum.reduce([np.ones_like(r1), r1, r2, l1, l2, np.hypot(tx, ty)])
+        br = br[keep]
+        extent = np.max([np.ones_like(r1), r1, r2, l1, l2, np.hypot(tx, ty)], axis=0)
         shape = np.stack([r1, r2, l1, l2, tx, ty, delta], axis=1)
         variants = [Variant(int(b), float(q)) for b, q in zip(br, ratio, strict=True)]
         return LocalSample(local[keep], extent, shape, variants)

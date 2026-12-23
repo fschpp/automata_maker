@@ -488,9 +488,9 @@ def _plan_unique(
                 + (f" y {ks[0]} intermedios" if k is not None else "")
             )
             continue
-        layer, full = chain_found
-        placed.setdefault(layer, []).extend(full)
-        connections.append(Connection(a, b, tuple(full), layer, same))
+        layer, chain = chain_found
+        placed.setdefault(layer, []).extend(chain)
+        connections.append(Connection(a, b, tuple(chain), layer, same))
     return GearTrain(axes, root, m, z_end, tuple(connections), tuple(problems))
 
 
@@ -555,8 +555,8 @@ def extend_train(
             )
     m, z_end = train.module, train.end_teeth
     placed: dict[int, list[Gear]] = {}
-    for c in train.connections:
-        placed.setdefault(c.layer, []).extend(c.gears)
+    for conn in train.connections:
+        placed.setdefault(conn.layer, []).extend(conn.gears)
     connected = {rep[train.root]} | {x for c in train.connections for x in (c.a, c.b)}
     pending = [r for r in unique if r >= n_old and r == rep[r]]
     wanted = {rep[c]: rep[p] for c, p in parents.items()}

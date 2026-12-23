@@ -201,7 +201,10 @@ class GearNetModel:
         links: list[tuple[int, int]] = []
         try:
             links = complete_links(self.axes, self.links) if self.auto else list(self.links)
-            intermediates = {tuple(sorted(k)): v for k, v in self.forced.items()}
+            intermediates: dict[tuple[int, int], int] = {}
+            for pair, count in self.forced.items():
+                lo, hi = sorted(pair)
+                intermediates[(lo, hi)] = count
             if len(self.axes) == 1:
                 train = plan_train(self.axes, self.root, **kwargs)  # type: ignore[arg-type]
             else:

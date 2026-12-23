@@ -34,14 +34,15 @@ from __future__ import annotations
 
 import copy
 import math
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
+from typing import Any
 
 import numpy as np
 from shapely.geometry import MultiPoint, Point
 from shapely.ops import unary_union
 
-from mechchar.core.assembly import Drive, FixedState, PointOnLine, world_point
+from mechchar.core.assembly import Assembly, Drive, FixedState, PointOnLine, world_point
 from mechchar.core.assembly import Pin as PinConstraint
 from mechchar.core.gearlink import RigAxes, plan_rig_train, rig_axes, timed_connection
 from mechchar.core.gearnet import GearTrain, representatives
@@ -221,7 +222,7 @@ def build_layer_problem(
         for comp in range(sub.first, sub.first + sub.n_comp):
             if comp in fixed or comp not in local:
                 continue
-            shapes = []
+            link_shapes: list[np.ndarray] = []
             for s in states:
                 geom = MultiPoint([world_point(s, comp, p) for p in local[comp]]).convex_hull
                 geom = geom.buffer(link_width / 2.0, quad_segs=4)
@@ -229,9 +230,9 @@ def build_layer_problem(
                     geom = unary_union(
                         [geom, Point(*world_point(s, comp, (0.0, 0.0))).buffer(radii[comp])]
                     ).convex_hull
-                shapes.append(_ring(geom))
+                link_shapes.append(_ring(geom))
             name = f"{sub.name}:{comps[comp].name}"
-            bodies.append(Body(name, tuple(shapes), link_thickness))
+            bodies.append(Body(name, tuple(link_shapes), link_thickness))
             body_of[comp] = name
             ends = {
                 (round(float(p[0]), KEY_DECIMALS), round(float(p[1]), KEY_DECIMALS))
@@ -311,8 +312,8 @@ def build_layer_problem(
                 (round(wp.x, KEY_DECIMALS), round(wp.y, KEY_DECIMALS)), []
             ).append(wp)
         for (x, y), grp in groups_by_pos.items():
-            names = tuple(dict.fromkeys(wp.body for wp in grp))
-            pins.append(Pin(names, np.array([[x, y]] * n_steps), pin_radius, open_end=True))
+            pin_names = tuple(dict.fromkeys(wp.body for wp in grp))
+            pins.append(Pin(pin_names, np.array([[x, y]] * n_steps), pin_radius, open_end=True))
     return LayerProblem(
         tuple(bodies), tuple(pins), tuple(meshes), n_steps, tuple(axle_specs), tuple(links),
         tuple(wall_pins),
@@ -364,14 +365,20 @@ class _TimedEdge:
         return tuple(motor), tuple(driven)
 
 
+def _phase_fn(pair: Any, sign: float) -> Callable[[float], float]:
+    """La fase de la manivela de un mecanismo temporizado en función del tiempo (0 a 1)."""
+    return lambda t: sign * pair.phi_at(2.0 * math.pi * t)
+
+
 def _timed_edges(
     rig: MultiRig, train: GearTrain, axes: RigAxes, timing: Mapping[int, np.ndarray]
-) -> tuple[dict[int, _TimedEdge], object]:
+) -> tuple[dict[int, _TimedEdge], Assembly]:
     """Pares no circulares de ``timing`` (por conexión del tren) y una copia del ensamblaje en la
     que los mecanismos de cada eje temporizado giran con la función de tiempo de su par."""
     rep = representatives(train.axes)
     edges: dict[int, _TimedEdge] = {}
-    timings: dict[int, object] = {}  # componente de la manivela -> función de la fase
+    # componente de la manivela -> función de la fase
+    timings: dict[int, Callable[[float], float]] = {}
     for k, ratio in timing.items():
         if not 0 <= k < len(rig.subs):
             raise ValueError(f"no hay un mecanismo {k}")
@@ -394,9 +401,7 @@ def _timed_edges(
         for kk, sub in enumerate(rig.subs):
             if rep[kk] == rep[k]:  # los que comparten el eje giran juntos con la misma función
                 sign = 1.0 if sub.drive.ratio > 0.0 else -1.0
-                timings[sub.drive.comp] = lambda t, p=pair, sg=sign: (
-                    sg * p.phi_at(2.0 * math.pi * t)
-                )
+                timings[sub.drive.comp] = _phase_fn(pair, sign)
     timed_asm = copy.copy(rig.asm)
     timed_asm.constraints = [
         replace(c, timing=timings[c.comp]) if isinstance(c, Drive) and c.comp in timings else c
@@ -410,7 +415,7 @@ def plan_input_train(
     side: str | None = "right",
     margin: float = 1.5,
     state: np.ndarray | None = None,
-    **kwargs: object,
+    **kwargs: Any,
 ) -> tuple[GearTrain, RigAxes]:
     """Red de engranajes del ``rig`` con el eje de entrada fuera de la figura.
 

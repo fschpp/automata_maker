@@ -168,7 +168,7 @@ def fabrication_kwargs(
     min_wall_mm: float = 1.2,
     extra_wall_mm: float = 0.3,
     rod_diameter_mm: float = 0.0,
-) -> dict[str, float]:
+) -> dict[str, Any]:
     """Anchos y espesores de fabricación, en unidades del mundo, para ``build_layer_problem`` y
     ``solve_rig_layers``: ``solve_rig_layers(rig, train, axes, **fabrication_kwargs(scale))``.
 
@@ -794,7 +794,7 @@ def build_export(
 
     def build_walls(pl: dict[str, PlacedBody]) -> list[tuple[str, Any, float, str]]:
         """Láminas (etiqueta, malla acostada en z = 0, z0 en mm, lado) con un agujero por eje."""
-        out = []
+        out: list[tuple[str, Any, float, str]] = []
         if plan is None:
             return out
         wz = wall_planes(pl)
@@ -838,6 +838,7 @@ def build_export(
         up = flat.copy()
         up.apply_translation((0.0, 0.0, z0_mm))
         assembled_parts.append(up)
+        assert plan is not None  # build_walls no da láminas sin plan
         w = next(w for w in plan.walls if w.side == side)
         manifest_walls.append(
             {
@@ -857,6 +858,7 @@ def build_export(
         )  # fmt: skip
     if plan is not None:
         for name in plan.unsupported:
+            assert plan.blocked_by is not None  # lo llena el mismo plan que ``unsupported``
             below, above = plan.blocked_by[name]
             why = "; ".join(
                 f"por {where} lo tapan las capas {', '.join(map(str, ls))}"
@@ -904,9 +906,9 @@ def build_export(
             m.apply_scale(scale)
             parts.append(socketed(m, ("pin", k), x, y, pin.radius, spaced))
         for spec in problem.axles:
-            sd = sides[spec.name]
-            lo, hi = axle_range(spec, spaced, sd)
-            m = _axle_mesh(spec, lo, hi, sd, input_end, end_len, keyed)
+            ax_side = sides[spec.name]
+            lo, hi = axle_range(spec, spaced, ax_side)
+            m = _axle_mesh(spec, lo, hi, ax_side, input_end, end_len, keyed)
             m.apply_scale(scale)
             parts.append(socketed(m, ("axle", spec.name), spec.x, spec.y, spec.radius, spaced))
         for rod in rods:  # las varillas van en su sitio (a la altura de la capa con la luz)

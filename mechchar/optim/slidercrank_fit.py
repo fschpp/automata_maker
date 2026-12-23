@@ -140,8 +140,9 @@ class SliderCrankFamily:
         keep = np.where(valid)[0]
         if keep.size == 0:
             return None
-        r, l, h, tx, ty, br = (a[keep] for a in (r, l, h, tx, ty, br))  # noqa: E741
-        extent = np.maximum.reduce([np.ones_like(r), r, l, np.abs(h), np.hypot(tx, ty)])
+        r, l, h, tx, ty = (a[keep] for a in (r, l, h, tx, ty))  # noqa: E741
+        br = br[keep]
+        extent = np.max([np.ones_like(r), r, l, np.abs(h), np.hypot(tx, ty)], axis=0)
         shape = np.stack([r, l, h, tx, ty], axis=1)
         return LocalSample(local[keep], extent, shape, [Variant(int(b)) for b in br])
 

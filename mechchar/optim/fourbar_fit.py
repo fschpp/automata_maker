@@ -177,8 +177,9 @@ class FourBarFamily:
         keep = np.where(valid)[0]
         if keep.size == 0:
             return None
-        r, lc, rr, tx, ty, br = (a[keep] for a in (r, lc, rr, tx, ty, br))
-        extent = np.maximum.reduce([np.ones_like(r), r, lc, rr, np.hypot(tx, ty)])
+        r, lc, rr, tx, ty = (a[keep] for a in (r, lc, rr, tx, ty))
+        br = br[keep]
+        extent = np.max([np.ones_like(r), r, lc, rr, np.hypot(tx, ty)], axis=0)
         shape = np.stack([r, lc, rr, tx, ty], axis=1)
         return LocalSample(local[keep], extent, shape, [Variant(int(b)) for b in br])
 

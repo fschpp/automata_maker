@@ -108,7 +108,7 @@ def timing_from_speed_profile(
         v = np.ones(256)
     else:
         v = np.asarray(speed, dtype=float)
-        if v.ndim != 1 or len(v) < 4 or not np.all(np.isfinite(v)) or v.min() <= 0.0:
+        if v.ndim != 1 or len(v) < 4 or not np.all(np.isfinite(v)) or np.min(v) <= 0.0:
             raise ValueError(
                 "el perfil de velocidad tiene que ser positivo, con al menos 4 muestras"
             )

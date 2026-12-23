@@ -192,59 +192,59 @@ def _solve(
 ) -> tuple[dict[str, int], int, bool] | None:
     index = {b.name: i for i, b in enumerate(bodies)}
     model = cp_model.CpModel()
-    lay = [model.NewIntVar(0, m - 1, f"l{i}") for i in range(len(bodies))]
+    lay = [model.new_int_var(0, m - 1, f"l{i}") for i in range(len(bodies))]
     for i, b in enumerate(bodies):
         if b.layer is not None:
             if b.layer >= m:
                 return None
-            model.Add(lay[i] == b.layer)
+            model.add(lay[i] == b.layer)
     for pair in pairs:
         i, j = sorted(pair)
-        model.Add(lay[i] != lay[j])
+        model.add(lay[i] != lay[j])
     for pair in same_layer:
         i, j = sorted(pair)
-        model.Add(lay[i] == lay[j])
+        model.add(lay[i] == lay[j])
     for lo_i, hi_i in order:
-        model.Add(lay[lo_i] <= lay[hi_i])
+        model.add(lay[lo_i] <= lay[hi_i])
     lows, highs = [], []
     for pin in pins:
         ids = [index[n] for n in pin.members]
         for a in range(len(ids)):
             for c in range(a + 1, len(ids)):
-                model.Add(lay[ids[a]] != lay[ids[c]])  # dos piezas en un pasador no comparten capa
-        lo = model.NewIntVar(0, m - 1, "lo")
-        hi = model.NewIntVar(0, m - 1, "hi")
-        model.AddMinEquality(lo, [lay[i] for i in ids])
-        model.AddMaxEquality(hi, [lay[i] for i in ids])
+                model.add(lay[ids[a]] != lay[ids[c]])  # dos piezas en un pasador no comparten capa
+        lo = model.new_int_var(0, m - 1, "lo")
+        hi = model.new_int_var(0, m - 1, "hi")
+        model.add_min_equality(lo, [lay[i] for i in ids])
+        model.add_max_equality(hi, [lay[i] for i in ids])
         lows.append(lo)
         highs.append(hi)
     # lado libre de cada eje que sobresale: ``top_free`` = sale por arriba (nada que lo pise arriba)
     top_free = {
-        k: model.NewBoolVar(f"top_free{k}")
+        k: model.new_bool_var(f"top_free{k}")
         for k, pin in enumerate(pins)
         if open_ends and pin.open_end
     }
     for k, i in conflicts:
-        below = model.NewBoolVar(f"below{k}_{i}")
-        above = model.NewBoolVar(f"above{k}_{i}")
-        model.Add(lay[i] < lows[k]).OnlyEnforceIf(below)
-        model.Add(lay[i] > highs[k]).OnlyEnforceIf(above)
-        model.AddBoolOr([below, above])  # nunca en [lo, hi]
+        below = model.new_bool_var(f"below{k}_{i}")
+        above = model.new_bool_var(f"above{k}_{i}")
+        model.add(lay[i] < lows[k]).only_enforce_if(below)
+        model.add(lay[i] > highs[k]).only_enforce_if(above)
+        model.add_bool_or([below, above])  # nunca en [lo, hi]
         if k in top_free:
-            model.AddImplication(top_free[k], below)  # sale por arriba: la pieza queda debajo
-            model.AddImplication(top_free[k].Not(), above)  # sale por abajo: queda encima
+            model.add_implication(top_free[k], below)  # sale por arriba: la pieza queda debajo
+            model.add_implication(top_free[k].negated(), above)  # sale por abajo: queda encima
     total = sum(highs[k] - lows[k] for k in range(len(pins))) if pins else 0
     if minimize_pins and pins:
-        model.Minimize(total)
+        model.minimize(total)
     solver = cp_model.CpSolver()
     solver.parameters.max_time_in_seconds = time_limit
     solver.parameters.num_workers = 1
     solver.parameters.random_seed = 0
-    status = solver.Solve(model)
+    status = solver.solve(model)
     if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
         return None
-    layers = {b.name: int(solver.Value(lay[i])) for i, b in enumerate(bodies)}
-    length = sum(int(solver.Value(highs[k]) - solver.Value(lows[k])) for k in range(len(pins)))
+    layers = {b.name: int(solver.value(lay[i])) for i, b in enumerate(bodies)}
+    length = sum(int(solver.value(highs[k]) - solver.value(lows[k])) for k in range(len(pins)))
     return layers, length, status == cp_model.OPTIMAL
 
 
