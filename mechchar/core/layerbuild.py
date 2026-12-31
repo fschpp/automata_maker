@@ -61,7 +61,9 @@ class AxleSpec:
 
     ``members``: las piezas que lleva (engranajes y manivelas). ``pin``: su índice en
     ``LayerProblem.pins`` si une dos piezas o más (entonces el solver ya lo conoce), o ``None``.
-    ``input``: es el eje de entrada de la red (donde se acopla la manivela o el motor)."""
+    ``input``: es el eje de entrada de la red (donde se acopla la manivela o el motor).
+    ``loose``: miembros que giran sobre el eje en vez de ir fijos a él (el bastidor); su agujero
+    es redondo aunque el eje sea en «D»."""
 
     name: str
     x: float
@@ -70,6 +72,7 @@ class AxleSpec:
     radius: float
     input: bool = False
     pin: int | None = None
+    loose: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

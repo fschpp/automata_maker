@@ -300,6 +300,9 @@ class MainWindow(Gtk.ApplicationWindow):
             "tarda más en ajustar; si ninguno lo permite se elige el de menor error)"
         )
         self.criterion_dropdown.connect("notify::selected", self._on_criterion_changed)
+        # el autómata armable sostiene todos sus ejes: el criterio de paredes solo cuenta al
+        # exportar «capas sueltas» (ver ``_sync_criterion``)
+        self.criterion_dropdown.set_sensitive(False)
         controls.append(self.criterion_dropdown)
         self.input_dropdown = Gtk.DropDown.new_from_strings([t for t, _ in INPUT_SIDES])
         self.input_dropdown.set_tooltip_text(
@@ -599,6 +602,8 @@ class MainWindow(Gtk.ApplicationWindow):
         biped, spec, attach, marker = self.biped, self.spec, self.attach_ref, self.marker_ref
         overrides, families = self.part_overrides, self.leg_families
         options = replace(self.export_options or ExportOptions(), input_side=self.input_side)
+        if biped:  # no sale como autómata: se elige entre lo que se puede exportar en capas
+            options = replace(options, assembly="capas")
 
         def build_rig(result: FitResult) -> MultiRig | None:
             fam = next(f for f in families if f.name == result.family)
@@ -636,7 +641,7 @@ class MainWindow(Gtk.ApplicationWindow):
         if choice is None:
             return ""
         if not choice.buildable:
-            return " Ojo: ningún mecanismo ajustado se puede fabricar (no hay capas posibles)."
+            return " Ojo: ningún mecanismo ajustado se puede fabricar así como está."
         lead = (
             " Ningún mecanismo deja todos los ejes con pared: se eligió el de menor error que "
             "se puede fabricar."
@@ -700,7 +705,8 @@ class MainWindow(Gtk.ApplicationWindow):
             return False
         self._show_result(result, fb)
         pct = result.rms_rel * 100
-        walls = bool(self.export_options is not None and self.export_options.free_axles)
+        opts = self.export_options
+        walls = bool(opts is not None and opts.free_axles and not opts.builds_automaton)
         note = self._buildable_note(self._choices.get(id(result)), walls)
         box = self._fit_box
         if box is not None and self.mech_bounds is not None:
@@ -847,6 +853,8 @@ class MainWindow(Gtk.ApplicationWindow):
     def _sync_criterion(self) -> None:
         """Pone en el selector lo que dicen las opciones de exportación (no es un cambio)."""
         walls = bool(self.export_options is not None and self.export_options.free_axles)
+        automaton = self.export_options is None or self.export_options.builds_automaton
+        self.criterion_dropdown.set_sensitive(not automaton)
         self._syncing_criterion = True
         try:
             index = next(k for k, (_t, v) in enumerate(CRITERIA) if v == walls)

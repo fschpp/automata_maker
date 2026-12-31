@@ -74,12 +74,25 @@ class Pin:
     radius: float = 0.1
     # sobresale por un extremo: ese lado tiene que quedar libre (puede llevar una sola pieza)
     open_end: bool = False
+    # con ``open_end``, de qué lado sale: "top", "bottom" o None (el solver elige)
+    side: str | None = None
+    # radio que ocupa al chocar (el de sus separadores), si es mayor que ``radius``. Los pasadores
+    # que lo dan tampoco pueden cruzarse entre sí en una misma capa
+    guard: float | None = None
+    # piezas que pueden pisarlo sin que sea un choque (se les abre una ventana)
+    ignore: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if len(set(self.members)) < (1 if self.open_end else 2):
             raise ValueError("un pasador une al menos dos piezas distintas")
         if not (math.isfinite(self.radius) and self.radius > 0.0):
             raise ValueError("el radio del pasador debe ser positivo")
+        if self.side not in (None, "top", "bottom"):
+            raise ValueError("side debe ser 'top', 'bottom' o None")
+        if self.side is not None and not self.open_end:
+            raise ValueError("side solo vale con open_end")
+        if self.guard is not None and not self.guard >= self.radius:
+            raise ValueError("guard no puede ser menor que el radio")
 
 
 @dataclass(frozen=True)
@@ -160,12 +173,29 @@ def pin_conflicts(
         for name in pin.members:
             if name not in index:
                 raise ValueError(f"el pasador {k} une una pieza que no existe: {name!r}")
-        discs = [Point(*p).buffer(pin.radius + clearance) for p in path]
+        reach = pin.radius if pin.guard is None else pin.guard
+        discs = [Point(*p).buffer(reach + clearance) for p in path]
         for i in range(len(bodies)):
-            if bodies[i].name in pin.members:
+            if bodies[i].name in pin.members or bodies[i].name in pin.ignore:
                 continue
             if any(d.intersects(p) for d, p in zip(discs, polys[i], strict=True)):
                 out.append((k, i))
+    return out
+
+
+def crossing_pins(pins: Sequence[Pin]) -> list[tuple[int, int]]:
+    """Pares de pasadores con ``guard``, sin piezas en común, que se pisan en algún paso: no
+    pueden cruzar las mismas capas."""
+    out: list[tuple[int, int]] = []
+    paths = [np.asarray(p.path, dtype=float) for p in pins]
+    for k, a in enumerate(pins):
+        for j in range(k + 1, len(pins)):
+            b = pins[j]
+            if a.guard is None or b.guard is None or set(a.members) & set(b.members):
+                continue
+            gap = np.hypot(*(paths[k] - paths[j]).T)
+            if float(gap.min()) < a.guard + b.guard:
+                out.append((k, j))
     return out
 
 
@@ -233,6 +263,22 @@ def _solve(
         if k in top_free:
             model.add_implication(top_free[k], below)  # sale por arriba: la pieza queda debajo
             model.add_implication(top_free[k].negated(), above)  # sale por abajo: queda encima
+    for k, top in top_free.items():
+        if pins[k].side is not None:
+            model.add(top == (1 if pins[k].side == "top" else 0))
+
+    def span(k: int) -> tuple:
+        """Capas que ocupa el pasador: las de sus piezas y, si sale por un lado fijo, hasta el
+        borde de ese lado."""
+        lo_k = 0 if pins[k].side == "bottom" else lows[k]
+        hi_k = m - 1 if pins[k].side == "top" else highs[k]
+        return lo_k, hi_k
+
+    for k, j in crossing_pins(pins):
+        (lo_k, hi_k), (lo_j, hi_j) = span(k), span(j)
+        first = model.new_bool_var(f"first{k}_{j}")
+        model.add(hi_k < lo_j).only_enforce_if(first)
+        model.add(hi_j < lo_k).only_enforce_if(first.negated())
     total = sum(highs[k] - lows[k] for k in range(len(pins))) if pins else 0
     if minimize_pins and pins:
         model.minimize(total)

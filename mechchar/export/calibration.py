@@ -112,7 +112,14 @@ def fourbar_test(
         Pin(("acoplador", "balancin"), path[2], radius=pin_r),
         Pin(("bancada", "balancin"), path[3], radius=pin_r),
     )
-    axles = (AxleSpec("manivela", 0.0, 0.0, ("bancada", "manivela"), pin_r, input=True, pin=0),)
+    # la manivela va fija al eje (eje «D») y la bancada gira libre sobre él (agujero redondo):
+    # con las dos en «D» el eje las trabaría entre sí
+    axles = (
+        AxleSpec(
+            "manivela", 0.0, 0.0, ("bancada", "manivela"), pin_r,
+            input=True, pin=0, loose=("bancada",),
+        ),
+    )  # fmt: skip
     problem = LayerProblem(bodies, pins, (), N_STEPS, axles)
     plan = assign_layers(bodies, pins, open_ends=True)
     if not plan.ok:

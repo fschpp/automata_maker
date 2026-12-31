@@ -7,7 +7,11 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, NamedTuple
 
-from mechchar.export.pipeline import ExportOptions
+from mechchar.export.pipeline import ExportOptions, design_from_options
+
+# hasta este error (rms / diagonal de la curva) un mecanismo sin engranajes se prefiere a uno con
+# engranajes aunque ajuste un poco peor: son menos piezas y no depende de que los dientes engranen
+SIMPLE_TOLERANCE = 0.015
 
 
 def layer_error(rig: Any, options: ExportOptions | None = None) -> str | None:
@@ -25,6 +29,14 @@ def layer_error(rig: Any, options: ExportOptions | None = None) -> str | None:
     except ImportError:
         return None
     opts = options if options is not None else ExportOptions()
+    if opts.builds_automaton:  # tiene que armarse entero y pasar la comprobación
+        try:
+            design = design_from_options(rig, opts)
+        except ImportError:
+            return None
+        except ValueError as exc:
+            return str(exc)
+        return "; ".join(design.problems) or None
     strict = opts.free_axles and opts.walls is not None
     try:
         train, axes = plan_input_train(rig, opts.input_side)
@@ -55,15 +67,26 @@ class Choice:
     without_walls: bool = False
 
 
+def _preference(result: Any, options: ExportOptions | None) -> tuple[int, int, float]:
+    """En qué orden se prueban los ajustes. Para un autómata, los que ya ajustan bien van primero
+    y entre ellos los que no llevan engranajes; los demás, por error."""
+    opts = options if options is not None else ExportOptions()
+    rel = getattr(result, "rms_rel", None)
+    if not opts.builds_automaton or rel is None or rel > SIMPLE_TOLERANCE:
+        return (1, 0, result.rms)
+    return (0, int("geared" in str(getattr(result, "family", ""))), result.rms)
+
+
 def choose_buildable(
     results: Sequence[Any],
     build_rig: Callable[[Any], Any],
     options: ExportOptions | None = None,
 ) -> Choice | None:
-    """El ajuste de menor error (``rms``) cuyo rig admite capas. Si ninguno, el de menor error
-    con ``buildable=False``. ``build_rig(result)`` arma el rig (``None`` o ``ValueError`` si no
-    se puede). ``None`` si no hay resultados."""
-    ordered = sorted(results, key=lambda r: r.rms)
+    """El ajuste de menor error (``rms``) cuyo rig se puede fabricar; al exportar un autómata,
+    entre los que ajustan bien (``SIMPLE_TOLERANCE``) pasa primero el que no lleva engranajes. Si
+    ninguno, el primero de ese orden con ``buildable=False``. ``build_rig(result)`` arma el rig
+    (``None`` o ``ValueError`` si no se puede). ``None`` si no hay resultados."""
+    ordered = sorted(results, key=lambda r: _preference(r, options))
     if not ordered:
         return None
     rejected: list[Any] = []
@@ -138,7 +161,7 @@ def search_buildable(
                 yield c
 
     for cand in stream():
-        if best is not None and cand.rms >= best.rms:
+        if best is not None and _preference(cand, options) >= _preference(best, options):
             continue
         if any(_same_fit(cand, k) for k in known):
             continue

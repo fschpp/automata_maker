@@ -270,12 +270,11 @@ def test_layer_error_asks_for_walls_like_the_export_does(solver_spy):
 
     from mechchar.export.pipeline import ExportOptions
 
-    base = ExportOptions()
+    base = ExportOptions(assembly="capas")
     buildable.layer_error(object(), base)
     buildable.layer_error(object(), replace(base, free_axles=True))
     buildable.layer_error(object(), replace(base, free_axles=True, walls=None))
-    buildable.layer_error(object())
-    assert solver_spy == [False, True, False, False]
+    assert solver_spy == [False, True, False]
 
 
 def _walls_world(monkeypatch, ok_with_walls, ok_plain):
@@ -367,11 +366,10 @@ def test_layer_error_rejects_a_relaxed_solution_when_walls_were_asked_for(solver
     from mechchar.export.pipeline import ExportOptions
 
     solver_spy.dropped = True  # el solver soltó los extremos libres para encontrar capas
-    walls = replace(ExportOptions(), free_axles=True)
+    walls = replace(ExportOptions(assembly="capas"), free_axles=True)
     assert "un lado libre para una pared" in buildable.layer_error(object(), walls)
     # sin pedir paredes, o sin paredes que alcanzar, una solución relajada sirve como siempre
-    assert buildable.layer_error(object(), ExportOptions()) is None
-    assert buildable.layer_error(object()) is None
+    assert buildable.layer_error(object(), ExportOptions(assembly="capas")) is None
     assert buildable.layer_error(object(), replace(walls, walls=None)) is None
     solver_spy.dropped = False
     assert buildable.layer_error(object(), walls) is None

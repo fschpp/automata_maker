@@ -5,8 +5,10 @@ del ciclo elegido, extruido entre ``z0`` y ``z1``), coloreado por capa, que se m
 orbital (se arrastra para girar y se acerca o aleja con la rueda). Se ven todas las capas, hasta
 cierta capa o solo una, y se puede estirar la altura para distinguir las capas finas.
 
-El dibujo usa el algoritmo del pintor (las caras de más lejos primero), que alcanza para revisar:
-no es un renderizador exacto y puede equivocarse con piezas que se interpenetran.
+El dibujo usa el algoritmo del pintor. Primero ordena por altura (desde arriba, de abajo hacia
+arriba; desde abajo, al revés), para que una pared grande no tape lo que tiene encima, y dentro de
+una misma altura por distancia. No es un renderizador exacto y puede equivocarse con piezas que se
+interpenetran.
 
 La ventana de ``layer_dialog`` pone un ``Gtk.DrawingArea`` con un ``Gtk.GestureDrag`` y llama a
 ``draw``, ``drag_begin``, ``drag_update`` y ``zoom_by``; todo lo demás vive acá y se prueba sin
@@ -166,12 +168,14 @@ class LayerView:
     def faces(
         self, w: float, h: float
     ) -> list[tuple[float, tuple[float, float, float], list[tuple[float, float]]]]:
-        """Las caras visibles ``(profundidad, color, puntos en pantalla)``, de más lejos a más
-        cerca."""
+        """Las caras visibles ``(profundidad, color, puntos en pantalla)``, en el orden en que se
+        pintan."""
         r, u, d, scale = self._transform(w, h)
         c = self._center()
         zc = np.array([1.0, 1.0, self.z_scale])
         out: list[tuple[float, tuple[float, float, float], list[tuple[float, float]]]] = []
+        heights: list[float] = []  # la altura de la pieza de cada cara, vista desde la cámara
+        height = 0.0
 
         def emit(world: np.ndarray, normal: np.ndarray, rgb: tuple[float, float, float]) -> None:
             if float(normal @ d) <= 1e-9:
@@ -181,6 +185,7 @@ class LayerView:
             sy = h / 2.0 - (rel @ u) * scale
             shade = 0.45 + 0.55 * max(0.0, float(normal @ LIGHT))
             col = (rgb[0] * shade, rgb[1] * shade, rgb[2] * shade)
+            heights.append(height)
             out.append(
                 (float((rel @ d).mean()), col, list(zip(sx.tolist(), sy.tolist(), strict=True)))
             )
@@ -193,6 +198,7 @@ class LayerView:
             if n < 3:
                 continue
             rgb = colorsys.hsv_to_rgb((p.layer * HUE_STEP) % 1.0, 0.45, 1.0)
+            height = p.z0 if d[2] >= 0.0 else -p.z1
             z0 = np.full((n, 1), p.z0)
             z1 = np.full((n, 1), p.z1)
             low, high = np.hstack([poly, z0]), np.hstack([poly, z1])
@@ -207,8 +213,9 @@ class LayerView:
                 normal = np.array([edge[i, 1], -edge[i, 0], 0.0]) / length[i]  # antihorario: afuera
                 quad = np.array([low[i], low[(i + 1) % n], high[(i + 1) % n], high[i]])
                 emit(quad, normal, rgb)
-        out.sort(key=lambda f: f[0])  # de más lejos (profundidad menor) a más cerca
-        return out
+        # primero por altura y después de más lejos (profundidad menor) a más cerca
+        order = sorted(range(len(out)), key=lambda i: (heights[i], out[i][0]))
+        return [out[i] for i in order]
 
     # --- dibujo ---------------------------------------------------------------------------------
     def draw(self, cr: Any, w: float, h: float) -> None:

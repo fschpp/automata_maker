@@ -590,13 +590,16 @@ def build_export(
     for k, pin in enumerate(problem.pins):
         x, y = (float(v) for v in pin.path[0])
         what = f"eje {axle_of_pin[k].name}" if k in axle_of_pin else f"pasador {k}"
+        axle = axle_of_pin.get(k)
         for name in pin.members:
-            holes[name].append((x, y, pin.radius + clear, k in axle_of_pin and keyed, what, k))
+            flat = keyed and axle is not None and name not in axle.loose
+            holes[name].append((x, y, pin.radius + clear, flat, what, k))
     for spec in problem.axles:
         if spec.pin is None:  # un eje de una sola pieza: el solver no lo conoce, el agujero sí
             for name in spec.members:
+                flat = keyed and name not in spec.loose
                 holes[name].append(
-                    (spec.x, spec.y, spec.radius + clear, keyed, f"eje {spec.name}", None)
+                    (spec.x, spec.y, spec.radius + clear, flat, f"eje {spec.name}", None)
                 )
 
     problems: list[str] = []

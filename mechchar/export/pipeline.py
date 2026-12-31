@@ -16,6 +16,15 @@ from typing import Any
 import numpy as np
 
 INPUT_SIDES = ("right", "left", None)
+ASSEMBLIES = ("automata", "capas")
+GUIDE_NAME = "guia_de_armado.html"
+LAYERS_HINT = (
+    "Para sacar las piezas igual, sin soporte ni garantía de que se muevan, elegí «capas sueltas»"
+)
+TIMED_NOTE = (
+    "los engranajes no circulares todavía no se arman como autómata: se exportaron las capas "
+    "sueltas, que no se arman solas"
+)
 
 
 @dataclass(frozen=True)
@@ -46,6 +55,11 @@ class ExportOptions:
     timed_mechanism: int | None = None
     timed_speed: tuple[float, ...] | None = None
     timed_strength: float = 1.0
+    # qué se exporta: "automata" (pared trasera, platina, personaje a la vista, ejes con tope y
+    # guía de armado) o "capas" (las piezas apiladas del exportador anterior, a las que se aplican
+    # las opciones de paredes, varillas, eje «D» y pieza única)
+    assembly: str = "automata"
+    auto_scale: bool = True  # autómata: agrandar ``scale_mm`` si no caben ejes y pasadores
 
     def __post_init__(self) -> None:
         for name in ("scale_mm", "pin_diameter_mm", "thickness_mm", "min_wall_mm"):
@@ -60,6 +74,8 @@ class ExportOptions:
             raise ValueError("input_side debe ser 'right', 'left' o None")
         if self.walls not in (None, "auto", "bottom", "top", "both"):
             raise ValueError("walls debe ser None, 'auto', 'bottom', 'top' o 'both'")
+        if self.assembly not in ASSEMBLIES:
+            raise ValueError("assembly debe ser 'automata' o 'capas'")
         if self.n_steps < 4:
             raise ValueError("n_steps tiene que ser al menos 4")
         if self.timed_mechanism is not None:
@@ -94,6 +110,11 @@ class ExportOptions:
         except TypeError as exc:
             raise ValueError(f"opciones de exportación mal formadas ({exc})") from exc
 
+    @property
+    def builds_automaton(self) -> bool:
+        """Si esto sale como autómata armable (los engranajes no circulares todavía no)."""
+        return self.assembly == "automata" and self.timed_mechanism is None
+
     def wall_sides(self) -> str | tuple[str, ...] | None:
         if self.walls == "both":
             return ("bottom", "top")
@@ -116,6 +137,8 @@ class ExportReport:
     n_walls: int = 0
     warnings: tuple[str, ...] = ()
     manifest: dict[str, Any] = field(default_factory=dict)
+    notes: tuple[str, ...] = ()  # cosas que conviene saber y no son problemas
+    guide: str | None = None  # la guía de armado, si se escribió
 
     @property
     def ok(self) -> bool:
@@ -134,12 +157,38 @@ class ExportReport:
             lines.append(f"{self.n_walls} pared(es) de soporte.")
         if self.n_rods:
             lines.append(f"{self.n_rods} eslabón(es) como varilla externa (ver manifiesto.json).")
+        if self.guide:
+            lines.append(f"Guía de armado: {Path(self.guide).name} (abrila en el navegador).")
+        lines.extend(self.notes)
         if self.warnings:
             lines.append("Para revisar:")
             lines.extend(f"  · {w}" for w in self.warnings)
         else:
             lines.append("Sin avisos.")
         return "\n".join(lines)
+
+
+def design_from_options(rig: Any, options: ExportOptions, *, verify: bool = True) -> Any:
+    """El autómata armable de ``rig`` con ``options`` (un ``automaton.Design``). Lanza
+    ``ValueError`` si no se puede armar e ``ImportError`` si faltan dependencias."""
+    from mechchar.export.automaton import Sizes, design_automaton
+
+    sizes = Sizes(
+        scale=options.scale_mm,
+        thickness=options.thickness_mm,
+        pin_r=options.pin_diameter_mm / 2.0,
+        shaft_r=options.pin_diameter_mm / 2.0 + 0.5,
+        clearance=options.clearance_mm,
+        min_wall=options.min_wall_mm,
+    )
+    return design_automaton(
+        rig,
+        sizes,
+        n_steps=max(options.n_steps, 72),
+        auto_scale=options.auto_scale,
+        verify=verify,
+        input_side=options.input_side or "right",
+    )
 
 
 def solve_export_layers(rig: Any, options: ExportOptions | None = None) -> Any:
@@ -152,6 +201,10 @@ def solve_export_layers(rig: Any, options: ExportOptions | None = None) -> Any:
     from mechchar.export.stl import fabrication_kwargs
 
     opts = options if options is not None else ExportOptions()
+    if opts.builds_automaton:
+        from mechchar.export.automaton import automaton_layers
+
+        return automaton_layers(design_from_options(rig, opts))
     timing = None
     if opts.timed_mechanism is not None:
         from mechchar.core.noncircular import timing_for_mechanism
@@ -197,6 +250,8 @@ def export_rig(rig: Any, out_dir: str | Path, options: ExportOptions | None = No
         return ExportReport(
             out, error=f'faltan dependencias ({exc}); instalá "mechchar[layers,export]"'
         )
+    if opts.builds_automaton:
+        return _export_automaton(rig, out, opts)
     try:
         res = solve_export_layers(rig, opts)
         if not res.ok:
@@ -220,6 +275,8 @@ def export_rig(rig: Any, out_dir: str | Path, options: ExportOptions | None = No
     except (ValueError, OSError) as exc:
         return ExportReport(out, error=str(exc))
     warnings = (*res.notes, *exp.problems, *plates.problems)
+    if opts.assembly == "automata":
+        warnings = (TIMED_NOTE, *warnings)
     return ExportReport(
         out_dir=out,
         n_files=len(paths),
@@ -230,4 +287,50 @@ def export_rig(rig: Any, out_dir: str | Path, options: ExportOptions | None = No
         n_walls=len(exp.manifest["walls"]),
         warnings=tuple(warnings),
         manifest=exp.manifest,
+    )
+
+
+def _export_automaton(rig: Any, out: str, opts: ExportOptions) -> ExportReport:
+    try:
+        from mechchar.export.automaton_guide import build_guide
+        from mechchar.export.automaton_mesh import build_automaton_export
+        from mechchar.export.plate import build_plates, write_plates
+        from mechchar.export.stl import write_export
+
+        design = design_from_options(rig, opts)
+        exp = build_automaton_export(design)
+        paths = write_export(exp, out)
+        plates = build_plates(exp)
+        write_plates(plates, out)
+        guide = Path(out) / GUIDE_NAME
+        guide.write_text(build_guide(design, exp.manifest), encoding="utf-8")
+    except ImportError as exc:
+        return ExportReport(
+            out, error=f'faltan dependencias ({exc}); instalá "mechchar[layers,export]"'
+        )
+    except OSError as exc:
+        return ExportReport(out, error=str(exc))
+    except ValueError as exc:
+        return ExportReport(out, error=f"{exc}. {LAYERS_HINT}")
+    notes = []
+    if design.sizes.scale > opts.scale_mm + 1e-9:
+        notes.append(
+            f"La escala subió de {opts.scale_mm:g} a {design.sizes.scale:g} mm por unidad para "
+            "que quepan ejes y pasadores."
+        )
+    if opts.rod_diameter_mm > 0.0:
+        notes.append("Las varillas externas solo existen exportando «capas sueltas».")
+    size = exp.manifest["size_mm"]
+    notes.append(f"Tamaño armado: {size[0]:.0f} × {size[1]:.0f} × {size[2]:.0f} mm.")
+    return ExportReport(
+        out_dir=out,
+        n_files=len(paths) + 1,
+        n_plates=len(plates.plates),
+        n_layers=exp.manifest["n_layers"],
+        total_height_mm=exp.manifest["total_height_mm"],
+        n_walls=len(exp.manifest["walls"]),
+        warnings=(*exp.problems, *plates.problems),
+        manifest=exp.manifest,
+        notes=tuple(notes),
+        guide=str(guide),
     )

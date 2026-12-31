@@ -47,6 +47,23 @@ de una capa:
 - El proyecto guardado lleva el personaje adentro. Para actualizarlo después de editar el SVG,
   volvé a usar «Abrir personaje».
 
+## Imprimir un autómata
+En «Exportar…», la opción por defecto es **Autómata armable**: pared trasera, mecanismo, platina con
+las piezas fijas del personaje, piezas móviles a la vista, ejes y pasadores con cabeza, manivela,
+base y `guia_de_armado.html` con el orden de armado. También sin ventana (no necesita GTK; tarda
+unos minutos porque ajusta el mecanismo):
+
+```bash
+python -m mechchar --exportar examples/brazo.svg salida     # o: pushing, pierna
+```
+
+- Antes de imprimir todo, imprimí la prueba de ajuste: `python -m mechchar --prueba-impresion prueba`.
+- Si el dibujo es chico, la escala sube sola para que entren ejes y pasadores (el informe lo dice).
+- Antes de escribir se comprueba que la manivela sea el único movimiento posible y que nada choque
+  durante la vuelta. Es una comprobación geométrica: no calcula rozamiento ni flexión.
+- El **bípedo** no sale así (las dos piernas se chocan) y con **engranajes no circulares** tampoco:
+  usan «Capas sueltas», que no asegura que lo impreso se mueva.
+
 ## Scripts
 ```bash
 # precalcula las bases de movimientos con todos los núcleos (si no, la app las construye la

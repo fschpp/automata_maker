@@ -5,6 +5,7 @@ se construye, que los controles llegan a ``ExportOptions`` y que exportar deja e
 pantalla y vuelve a habilitar el botón."""
 
 import math
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -147,12 +148,31 @@ def test_the_window_opens_with_the_saved_options_and_reports_the_ones_it_uses(wi
     )
     opts = win.options()
     # los controles muestran lo guardado; el lado de la entrada lo manda la ventana principal
-    assert opts == ExportOptions(**{**saved.to_dict(), "input_side": "right"})
+    # (el bípedo se propone como «capas sueltas»)
+    assert opts == ExportOptions(
+        **{**saved.to_dict(), "input_side": "right", "assembly": "capas"}
+    )
     assert win.timed.get_selected() == 2 and win.strength.get_sensitive()
     assert win.strength.get_value() == 60.0
     win.scale.set_value(30.0)
     win.start_export("/tmp/x", threaded=False)
-    assert seen == [win.options()] and seen[0].scale_mm == 30.0
+    # lo que se guarda conserva la elección de armado que había
+    assert seen[0].assembly == "automata" and seen[0].scale_mm == 30.0
+    assert seen == [replace(win.options(), assembly="automata")]
+
+
+class _OneRig:
+    subs = (_Sub("leg"),)
+
+
+def test_a_single_mechanism_defaults_to_the_automaton_and_disables_what_it_ignores(win_mod):
+    win = win_mod.ExportWindow(None, rig=_OneRig())
+    assert win.options().assembly == "automata"
+    assert not win.walls.get_sensitive() and not win.rod.get_sensitive()
+    win.assembly.set_selected(1)
+    win._update_assembly_state()
+    assert win.options().assembly == "capas"
+    assert win.walls.get_sensitive() and win.rod.get_sensitive()
 
 
 def test_a_saved_mechanism_that_the_rig_no_longer_has_falls_back_to_none(win_mod):

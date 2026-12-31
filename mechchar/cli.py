@@ -1,4 +1,5 @@
-"""Punto de entrada. Sin argumentos abre la GUI; el pipeline sin GUI se agregará aquí."""
+"""Punto de entrada. Sin argumentos abre la GUI; con ``--exportar`` y las otras opciones de
+carpeta trabaja sin ella."""
 
 from __future__ import annotations
 
@@ -13,6 +14,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--version", action="store_true")
     parser.add_argument(
         "--gears", action="store_true", help="abre solo el editor de la red de engranajes"
+    )
+    parser.add_argument(
+        "--exportar",
+        nargs=2,
+        metavar=("PERSONAJE", "CARPETA"),
+        help="ajusta PERSONAJE (pushing, pierna o un .svg) a su curva inicial y escribe en CARPETA "
+        "el autómata armable con su guía; no necesita GTK",
+    )
+    parser.add_argument(
+        "--escala",
+        type=float,
+        default=None,
+        metavar="MM",
+        help="mm por unidad del dibujo al exportar (por defecto 30; sube si no caben los ejes)",
     )
     parser.add_argument(
         "--prueba-impresion",
@@ -45,12 +60,15 @@ def main(argv: list[str] | None = None) -> int:
         type=float,
         default=3.0,
         metavar="MM",
-        help="diámetro del pasador de la prueba de impresión (por defecto 3 mm)",
+        help="diámetro del pasador al exportar y en la prueba de impresión (por defecto 3 mm)",
     )
     args = parser.parse_args(argv)
     if args.version:
         print(__version__)
         return 0
+    if args.exportar:
+        name, out = args.exportar
+        return _export(name, out, args.escala, args.pasador)
     if args.prueba_impresion:
         return _test_print(args.prueba_impresion, args.pasador)
     if args.no_circulares:
@@ -69,6 +87,34 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
     return run(gears=args.gears)
+
+
+def _export(name: str, out: str, scale: float | None, pin_diameter_mm: float) -> int:
+    """Ajusta un personaje y lo exporta (sin GTK)."""
+    try:
+        from mechchar.export.headless import character_spec, fit_and_export
+        from mechchar.export.pipeline import ExportOptions
+    except ImportError as exc:
+        print(
+            f"Faltan dependencias de exportación: {exc}\n"
+            'Instalá los extras: pip install "mechchar[layers,export]"',
+            file=sys.stderr,
+        )
+        return 1
+    try:
+        options = ExportOptions(pin_diameter_mm=pin_diameter_mm)
+        if scale is not None:
+            options = ExportOptions(pin_diameter_mm=pin_diameter_mm, scale_mm=scale)
+        result = fit_and_export(
+            character_spec(name), out, options, on_progress=lambda t: print(t + "…", flush=True)
+        )
+    except (ValueError, OSError) as exc:
+        print(f"No se pudo exportar: {exc}", file=sys.stderr)
+        return 2
+    fit = result.choice.result
+    print(f"Mecanismo: {fit.family.split('+')[0]} (error {fit.rms_rel * 100:.1f} %)")
+    print(result.report.summary())
+    return 0 if result.report.error is None else 2
 
 
 def _noncircular(out: str, amplitude: float, distance_mm: float) -> int:

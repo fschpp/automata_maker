@@ -36,6 +36,10 @@ WALL_CHOICES: tuple[tuple[str, str | None], ...] = (
 )
 
 
+ASSEMBLY_CHOICES: tuple[tuple[str, str], ...] = (
+    ("Autómata armable (soporte, manivela y guía)", "automata"),
+    ("Capas sueltas (sin soporte)", "capas"),
+)
 NO_TIMING = "Ninguno (engranajes redondos)"
 TIMED_STRENGTH_PERCENT = 40.0  # lo que suele entrar en el par: corregir todo se pasa del límite
 
@@ -68,6 +72,12 @@ class ExportWindow(Gtk.ApplicationWindow):
             d = replace(d, timed_strength=TIMED_STRENGTH_PERCENT / 100.0)
         self.input_side = input_side
         self.on_options = on_options
+        # el bípedo no sale como autómata (las dos piernas se chocan sobre los mismos ejes):
+        # se le propone «capas sueltas» sin cambiar lo que queda guardado para los demás
+        biped = len(getattr(rig, "subs", ())) > 1
+        self._kept_assembly = d.assembly if biped else None
+        if biped:
+            d = replace(d, assembly="capas")
 
         self.scale = _spin(5.0, 120.0, 1.0, d.scale_mm)
         self.scale.set_tooltip_text(
@@ -167,6 +177,15 @@ class ExportWindow(Gtk.ApplicationWindow):
         self._update_speed_state()
         self.timed.connect("notify::selected", self._on_timed_changed)
 
+        self.assembly = Gtk.DropDown.new_from_strings([t for t, _ in ASSEMBLY_CHOICES])
+        self.assembly.set_selected(
+            next(k for k, (_t, v) in enumerate(ASSEMBLY_CHOICES) if v == d.assembly)
+        )
+        self.assembly.set_tooltip_text(
+            "Autómata armable: pared trasera, platina, personaje a la vista, pasadores con "
+            "cabeza, manivela, base y guía de armado; la escala sube sola si no caben los ejes. "
+            "Capas sueltas: las piezas apiladas, con paredes y varillas opcionales."
+        )
         self.walls = Gtk.DropDown.new_from_strings([t for t, _ in WALL_CHOICES])
         self.walls.set_selected(next(k for k, (_t, v) in enumerate(WALL_CHOICES) if v == d.walls))
         self.hex_end = Gtk.CheckButton(label="Extremo hexagonal en el eje de entrada (mandril)")
@@ -202,11 +221,20 @@ class ExportWindow(Gtk.ApplicationWindow):
             label="Elegí las opciones y la carpeta donde escribir.", xalign=0.0, wrap=True
         )
         self.status.add_css_class("monospace")
+        if biped:
+            self.status.set_text(
+                "El bípedo todavía no sale como autómata armable (las dos piernas se chocan): "
+                "queda elegido «capas sueltas»."
+            )
 
         panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         for margin in ("start", "end", "top", "bottom"):
             getattr(panel, f"set_margin_{margin}")(10)
+        self.assembly.connect("notify::selected", lambda *_: self._update_assembly_state())
+        self._update_assembly_state()
+
         for w in (
+            self.assembly,
             grid,
             speed_box,
             self.walls,
@@ -239,6 +267,7 @@ class ExportWindow(Gtk.ApplicationWindow):
             input_end="hex" if self.hex_end.get_active() else "round",
             shaft_key="d" if self.keyed.get_active() else "round",
             walls=WALL_CHOICES[sel][1] if 0 <= sel < len(WALL_CHOICES) else None,
+            assembly=ASSEMBLY_CHOICES[int(self.assembly.get_selected())][1],
             single_piece=self.single.get_active(),
             free_axles=self.free_axles.get_active(),
             timed_mechanism=timed - 1 if timed > 0 else None,
@@ -249,6 +278,25 @@ class ExportWindow(Gtk.ApplicationWindow):
     def _on_timed_changed(self, dropdown: Gtk.DropDown, _param: Any) -> None:
         """La corrección y el perfil solo cuentan si hay un mecanismo elegido."""
         self._update_speed_state()
+        self._update_assembly_state()
+
+    def _update_assembly_state(self) -> None:
+        """Deshabilita lo que el autómata armable no usa. Con engranajes no circulares sale como
+        capas sueltas, así que esas opciones vuelven a contar."""
+        automaton = (
+            ASSEMBLY_CHOICES[int(self.assembly.get_selected())][1] == "automata"
+            and int(self.timed.get_selected()) == 0
+        )
+        for widget in (
+            self.walls,
+            self.hex_end,
+            self.keyed,
+            self.single,
+            self.free_axles,
+            self.rod,
+            self.layer_height,
+        ):
+            widget.set_sensitive(not automaton)
 
     # --- perfil de velocidad ----------------------------------------------------------------------
     def _update_speed_state(self) -> None:
@@ -347,7 +395,12 @@ class ExportWindow(Gtk.ApplicationWindow):
             self.status.set_text(f"Opciones que no valen: {exc}")
             return
         if self.on_options is not None:
-            self.on_options(options)
+            kept = self._kept_assembly
+            if kept is not None and options.assembly == "capas":
+                options_to_keep = replace(options, assembly=kept)
+            else:
+                options_to_keep = options
+            self.on_options(options_to_keep)
         self.busy = True
         self.export_button.set_sensitive(False)
         self.status.set_text(

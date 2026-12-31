@@ -1,10 +1,10 @@
 # PROGRESS.md — Mechanical Characters Designer (Python + GTK4)
 
 Basado en: Coros et al., *Computational Design of Mechanical Characters* (SIGGRAPH 2013, Disney Research).
-Última actualización: 2026-12-21 · Rama: `main` · Plan: v3.5 · Estado: M0, M1 y M3 hechos; M2 con ajuste entre dos familias (faltan la manivela-corredera y que la escena de la pierna llegue a < 3 %); M4 avanzado: personaje articulado, pierna de prueba simulada con el mecanismo y **varios mecanismos con un solo motor y desfase por mecanismo, con escena «Bípedo» y un slider por pierna en la UI**; **caja de engranajes (filtro de candidatos, restricción en el refinamiento y dibujo en la UI)**; **guardar/abrir proyecto y deshacer/rehacer**; **elegir el punto de actuación y el marcador con el mouse (con diagnóstico de grados de libertad y sugerencias) y panel de propiedades de solo lectura**; faltan la unión por varilla y editar propiedades en el panel
+Última actualización: 2026-12-31 · Rama: `main` · Plan: v3.5 · Estado: M0, M1 y M3 hechos; M2 con ajuste entre dos familias (faltan la manivela-corredera y que la escena de la pierna llegue a < 3 %); M4 avanzado: personaje articulado, pierna de prueba simulada con el mecanismo y **varios mecanismos con un solo motor y desfase por mecanismo, con escena «Bípedo» y un slider por pierna en la UI**; **caja de engranajes (filtro de candidatos, restricción en el refinamiento y dibujo en la UI)**; **guardar/abrir proyecto y deshacer/rehacer**; **elegir el punto de actuación y el marcador con el mouse (con diagnóstico de grados de libertad y sugerencias) y panel de propiedades de solo lectura**; faltan la unión por varilla y editar propiedades en el panel
 
 ## Current Focus
-**Que lo exportado funcione impreso** (revisión del 2026-12-21 sobre `e899fbb`): hoy ningún personaje exportado reproduce la animación; ver los cuatro primeros puntos de «Latest Blockers / Discoveries».
+**Autómata armable** (2026-12-31): ya se exporta desde la app y la consola y pasa las comprobaciones geométricas; sigue imprimirlo (primero la prueba de ajuste, después `brazo.svg`) y corregir según lo que pase en la mesa.
 
 Foco anterior:
 M5 tiene ya toda su UI escrita (ventana «Red de engranajes», bundle 6) y espera tu prueba con GTK real. M6 en curso: el núcleo de capas (`core/layers.py`), su armado desde un `MultiRig` y la red de engranajes (`core/layerbuild.py`, bundle 2) y la resolución de punta a punta con `Part.z` como orden (`core/layerplan.py`, bundle 3) están hechos; sigue mostrarlo (vista de capas en la ventana o una vista 3D de solo lectura, que necesita GTK) y, para fabricar, M7. En paralelo queda M5 por la parte de la ventana. Detalle de M5: la red de engranajes ya se calcula desde un `MultiRig` (bundles 1–3, núcleo sin GTK); el dibujo con dientes ya existe (bundle 4, `draw_gear_train`); lo que sigue es **conectarlo a la ventana** (escena o modo «Red de engranajes», selección de ejes con el mouse, diálogo con el número de intermedios, slider/animación de `theta`) y que el eje de entrada sobresalga. Esa parte necesita GTK para probarse y el entorno donde se hicieron los bundles 3 y 4 no lo tiene: conviene hacerla en una máquina con la ventana (`scripts/smoke_*.py` con Xvfb). Pendiente aparte de M4: decidir cómo seguir con la unión por varilla (ver «Latest Blockers / Discoveries»: una varilla quita 1 grado de libertad y la pierna tiene 2, así que hace falta ajustar dos mecanismos a la vez), (la edición de propiedades en el panel, mover/redimensionar la caja de engranajes y un personaje tipo Pushing Man ya están hechos). La escena de la pierna se mejora en bundles (ver «Latest Blockers / Discoveries», «Pierna de prueba: causa del techo de error»): 1) cinemática inversa [hecho], 2) candidatos de `CharacterFamily` por la curva real del punto de actuación [hecho], 3) `MultiRig` resuelve la pose inicial [hecho], 4) curva por defecto alcanzable y aviso de alcance en la UI [hecho y probado en la ventana real con `scripts/smoke_reach.py`]. El ajuste conjunto de varios mecanismos queda pospuesto: no mejoraba esta escena. Objetivo general: llegar lo antes posible al primer "corte vertical" funcional: una curva dibujada con el mouse que se ajusta a un mecanismo animado (M1 + M2 + M3), ahora también sobre un personaje.
@@ -193,16 +193,19 @@ Reglas: `ui` depende de `core`, nunca al revés. Las optimizaciones largas corre
 
 ### [/] In Progress
 - [x] M0 — ventana GTK, grilla, ejes, zoom con la rueda y pan arrastrando: confirmado en tu máquina (2026-10-23)
+- [ ] Imprimir y armar un autómata real (`brazo.svg`) y anotar holguras, rozamiento y pegado
 
 ### [ ] Todo
 
 **Para que la impresión reproduzca la animación (2026-12-21)**
-- [ ] Sujetar a las paredes las piezas fijas del personaje y los pivotes que ninguna pared alcanza
-- [ ] Dientes en los dos engranajes del 5-bar; con relación positiva, engranaje loco (o descartar esas variantes al exportar)
-- [ ] La impresión de prueba no debe ponerle agujero en «D» a la bancada
-- [ ] Que el personaje quede a la vista (hoy queda entre dos paredes opacas y detrás de los engranajes)
-- [ ] Retención de pasadores y ejes (cabeza, tope o pegado) y guía de armado
-- [ ] Test de movilidad del conjunto exportado (0 libertades con la manivela trabada)
+- [x] Sujetar las piezas fijas del personaje y los pivotes — van fundidas en la platina, con postes y base (`export/automaton.py`) (2026-12-31)
+- [x] Dientes en los dos engranajes del 5-bar; con relación positiva, engranaje loco — dientes evolventes; el ajuste además prefiere un mecanismo sin engranajes si su error es ≤ 1,5 % (2026-12-31)
+- [x] La impresión de prueba no le pone agujero en «D» a la bancada (`AxleSpec.loose`) (2026-12-31)
+- [x] Que el personaje quede a la vista: sus piezas móviles van delante de la platina (2026-12-31)
+- [x] Retención de pasadores y ejes (cabeza de un lado, pegado del otro) y guía de armado `guia_de_armado.html` (2026-12-31)
+- [x] Test de movilidad y choques del conjunto exportado (`export/automaton_verify.py`, `tests/test_automaton.py`) (2026-12-31)
+- [ ] Bípedo armable: con los mecanismos probados, el pasador motriz de cada pierna cruza la biela de la otra (quizás con dos platinas o las piernas en planos separados)
+- [ ] Autómata con engranajes no circulares (hoy sale como capas sueltas y avisa)
 - [x] CI en verde: `networkx` en los extras de `dev`/`export` y errores de mypy — `networkx` agregado, API de OR-tools en snake_case (`ortools>=9.9`) y 0 errores de mypy (antes 55); falta confirmar que la corrida de GitHub Actions quede en verde (2026-12-22)
 
 **Investigación**
@@ -328,6 +331,8 @@ Personaje 2D → dibujar 1–3 curvas → mecanismo optimizado por curva → un 
 Fuera del MVP: entrenamiento de la métrica, engranajes no circulares, movimiento 3D.
 
 ## Latest Blockers / Discoveries
+
+- **Autómata armable** (2026-12-31, sobre `8c16b21`): de atrás hacia adelante van pared trasera (4 mm), mecanismo, platina (5 mm, con las piezas fijas del personaje en relieve y ventanas para los pasadores motrices) y las piezas móviles; manivela atrás y base ranurada. `brazo.svg`, Pushing Man y la pierna salen sin avisos desde `python -m mechchar --exportar`. Límites: **nada se imprimió todavía**, la comprobación es solo geométrica (movilidad y choques; no rozamiento, flexión ni tolerancias de la impresora); la escala sube sola (`brazo.svg`: de 30 a 45 mm por unidad); algunas variantes con engranajes chicos piden más de 90 mm por unidad y se rechazan; el bípedo queda en «capas sueltas». De paso se corrigió el orden de dibujo de «Ver capas en 3D» (una pared grande tapaba piezas).
 
 - **Las piezas fijas del personaje quedan sueltas** (2026-12-21, sobre `e899fbb`): `cuerpo` / `base` / `pelvis` no están unidas a ninguna pared ni poste. Jacobiano del conjunto exportado con la manivela trabada: sobran 3 libertades (brazo.svg), 5 (Pushing Man), 5 (pierna) y 7 (bípedo); anclando chasis y pivotes (y suponiendo que gear1 y gear2 engranan) dan 0. El export de brazo.svg dice «Sin avisos».
 - **Los engranajes del 5-bar salen como discos lisos** (`leg:gear1/2`, `pushing_man:gear1/2`: radio constante en el STL): el segundo no tiene quién lo mueva. Además, con relación +1 (la que elige el Pushing Man) dos engranajes en contacto directo giran al revés de lo que pide el ajuste.
