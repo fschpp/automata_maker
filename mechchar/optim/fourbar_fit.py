@@ -54,7 +54,8 @@ def build(p: np.ndarray, branch: int) -> Built | None:
     b_loc = np.array([r * math.cos(th_local), r * math.sin(th_local)])
     d_loc = np.array([d, 0.0])
     try:
-        cands = circle_intersections(tuple(b_loc), lc, (d, 0.0), rr)
+        crank_tip = (float(b_loc[0]), float(b_loc[1]))
+        cands = circle_intersections(crank_tip, lc, (d, 0.0), rr)
     except ValueError:
         return None
     p_loc = cands[0] if branch > 0 else cands[1]
